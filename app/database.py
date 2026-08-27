@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,8 +12,15 @@ from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, LargeBinary, 
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 BASE = Path(__file__).resolve().parent.parent
-DEFAULT_SQLITE = BASE / "data" / "nivra.db"
-DEFAULT_SQLITE.parent.mkdir(parents=True, exist_ok=True)
+DATA_DIR = BASE / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+LEGACY_SQLITE = DATA_DIR / "nivra.db"
+DEFAULT_SQLITE = DATA_DIR / "vajranakh.db"
+if not DEFAULT_SQLITE.exists() and LEGACY_SQLITE.exists():
+    try:
+        shutil.copy2(LEGACY_SQLITE, DEFAULT_SQLITE)
+    except OSError:
+        pass
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DEFAULT_SQLITE}").strip()
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
