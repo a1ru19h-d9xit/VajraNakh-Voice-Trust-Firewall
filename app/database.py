@@ -28,6 +28,10 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def aware_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -159,39 +163,25 @@ def get_or_create_user(email: str) -> dict:
         return {"id": row.id, "email": row.email, "role": row.role, "is_active": row.is_active}
 
 
-def get_user_by_session(token_hash: str) -> Optional[dict]:
+def get_user_by_session(token_hash: str, ip_hash: Optional[str] = None, ua_hash: Optional[str] = None) -> Optional[dict]:
     now = utcnow()
     with db_session() as db:
-        session = db.scalar(
-            select(AuthSession).where(
-                AuthSession.token_hash == token_hash,
-                AuthSession.revoked_at.is_(None),
-                AuthSession.expires_at > now,
-            )
-        )
-        if session is None:
+        row = db.scalar(select(AuthSession).where(AuthSession.token_hash == token_hash, AuthSession.revoked_at.is_(None), AuthSession.expires_at > now))
+        if row is None:
             return None
-        user = db.get(User, session.user_id)
+        if ip_hash and row.ip_hash != ip_hash:
+            return None
+        if ua_hash and row.user_agent_hash != ua_hash:
+            return None
+        user = db.get(User, row.user_id)
         if user is None or not user.is_active:
             return None
-        return {
-            "session_id": session.id,
-            "user_id": user.id,
-            "email": user.email,
-            "role": user.role,
-            "expires_at": session.expires_at.isoformat(),
-        }
+        return {"session_id": row.id, "user_id": user.id, "email": user.email, "role": user.role, "expires_at": aware_utc(row.expires_at).isoformat()}
 
 
 def create_otp_challenge(email: str, code_hash: str, expires_at: datetime, ip_hash: str, ua_hash: str) -> str:
     with db_session() as db:
-        row = OtpChallenge(
-            email=email,
-            code_hash=code_hash,
-            expires_at=expires_at,
-            requested_ip_hash=ip_hash,
-            user_agent_hash=ua_hash,
-        )
+        row = OtpChallenge(email=email, code_hash=code_hash, expires_at=expires_at, requested_ip_hash=ip_hash, user_agent_hash=ua_hash)
         db.add(row)
         db.flush()
         return row.id
@@ -200,27 +190,17 @@ def create_otp_challenge(email: str, code_hash: str, expires_at: datetime, ip_ha
 def count_recent_otp_requests(email: str, ip_hash: str, minutes: int = 15) -> tuple[int, int]:
     since = utcnow() - timedelta(minutes=minutes)
     with db_session() as db:
-        email_count = db.scalar(select(func.count()).select_from(OtpChallenge).where(OtpChallenge.email == email, OtpChallenge.created_at >= since)) or 0
-        ip_count = db.scalar(select(func.count()).select_from(OtpChallenge).where(OtpChallenge.requested_ip_hash == ip_hash, OtpChallenge.created_at >= since)) or 0
-        return int(email_count), int(ip_count)
+        ec = db.scalar(select(func.count()).select_from(OtpChallenge).where(OtpChallenge.email == email, OtpChallenge.created_at >= since)) or 0
+        ic = db.scalar(select(func.count()).select_from(OtpChallenge).where(OtpChallenge.requested_ip_hash == ip_hash, OtpChallenge.created_at >= since)) or 0
+        return int(ec), int(ic)
 
 
 def latest_otp_challenge(email: str) -> Optional[dict]:
     with db_session() as db:
-        row = db.scalar(
-            select(OtpChallenge)
-            .where(OtpChallenge.email == email, OtpChallenge.consumed_at.is_(None))
-            .order_by(OtpChallenge.created_at.desc())
-            .limit(1)
-        )
+        row = db.scalar(select(OtpChallenge).where(OtpChallenge.email == email, OtpChallenge.consumed_at.is_(None)).order_by(OtpChallenge.created_at.desc()).limit(1))
         if row is None:
             return None
-        return {
-            "id": row.id,
-            "code_hash": row.code_hash,
-            "attempts": row.attempts,
-            "expires_at": row.expires_at,
-        }
+        return {"id": row.id, "code_hash": row.code_hash, "attempts": row.attempts, "expires_at": aware_utc(row.expires_at), "ip_hash": row.requested_ip_hash, "ua_hash": row.user_agent_hash}
 
 
 def fail_otp_attempt(challenge_id: str) -> None:
@@ -255,8 +235,7 @@ def log_security_event(event_type: str, outcome: str, ip_hash: str, detail: str 
 
 
 def purge_expired_auth_records() -> None:
-    now = utcnow()
-    stale = now - timedelta(days=7)
+    stale = utcnow() - timedelta(days=7)
     with db_session() as db:
         for row in db.scalars(select(OtpChallenge).where(OtpChallenge.expires_at < stale)).all():
             db.delete(row)
@@ -269,9 +248,7 @@ def save_enrollment(profile_id: str, embedding: np.ndarray) -> None:
     with db_session() as db:
         row = db.get(Enrollment, profile_id)
         if row:
-            row.embedding = arr.tobytes()
-            row.embedding_dim = int(arr.size)
-            row.updated_at = utcnow()
+            row.embedding, row.embedding_dim, row.updated_at = arr.tobytes(), int(arr.size), utcnow()
         else:
             db.add(Enrollment(profile_id=profile_id, embedding=arr.tobytes(), embedding_dim=int(arr.size)))
 
@@ -297,7 +274,7 @@ def delete_enrollment(profile_id: str) -> bool:
 def list_enrollments(limit: int = 100) -> list[dict]:
     with db_session() as db:
         rows = db.scalars(select(Enrollment).order_by(Enrollment.updated_at.desc()).limit(limit)).all()
-        return [{"profile_id": r.profile_id, "embedding_dim": r.embedding_dim, "created_at": r.created_at.isoformat(), "updated_at": r.updated_at.isoformat()} for r in rows]
+        return [{"profile_id": r.profile_id, "embedding_dim": r.embedding_dim, "created_at": aware_utc(r.created_at).isoformat(), "updated_at": aware_utc(r.updated_at).isoformat()} for r in rows]
 
 
 def create_call_session(session_id: str, profile_id: Optional[str], sample_rate: int) -> None:
@@ -308,51 +285,35 @@ def create_call_session(session_id: str, profile_id: Optional[str], sample_rate:
 def update_call_session(session_id: str, *, profile_id: Optional[str] = None, sample_rate: Optional[int] = None) -> None:
     with db_session() as db:
         row = db.get(CallSession, session_id)
-        if not row:
-            return
-        if profile_id is not None:
-            row.profile_id = profile_id
-        if sample_rate is not None:
-            row.sample_rate = sample_rate
+        if row:
+            if profile_id is not None:
+                row.profile_id = profile_id
+            if sample_rate is not None:
+                row.sample_rate = sample_rate
 
 
 def close_call_session(session_id: str) -> None:
     with db_session() as db:
         row = db.get(CallSession, session_id)
         if row:
-            row.status = "ENDED"
-            row.ended_at = utcnow()
+            row.status, row.ended_at = "ENDED", utcnow()
 
 
 def save_analysis(session_id: str, risk: dict, context: dict) -> None:
     with db_session() as db:
-        db.add(AnalysisEvent(
-            session_id=session_id,
-            overall_risk=int(risk["overall_risk"]),
-            classification=str(risk["classification"]),
-            recommended_action=str(risk["recommended_action"]),
-            confidence=float(risk["confidence"]),
-            forensic_anomaly=float(risk["forensic_anomaly"]),
-            learned_spoof_probability=risk.get("learned_spoof_probability"),
-            speaker_match=risk.get("speaker_match"),
-            context_risk=float(risk["context_risk"]),
-            quality_score=float(risk["quality_score"]),
-            model_mode=str(risk["model_mode"]),
-            reasons=list(risk.get("reasons") or []),
-            context=dict(context),
-        ))
+        db.add(AnalysisEvent(session_id=session_id, overall_risk=int(risk["overall_risk"]), classification=str(risk["classification"]), recommended_action=str(risk["recommended_action"]), confidence=float(risk["confidence"]), forensic_anomaly=float(risk["forensic_anomaly"]), learned_spoof_probability=risk.get("learned_spoof_probability"), speaker_match=risk.get("speaker_match"), context_risk=float(risk["context_risk"]), quality_score=float(risk["quality_score"]), model_mode=str(risk["model_mode"]), reasons=list(risk.get("reasons") or []), context=dict(context)))
 
 
 def list_incidents(limit: int = 50) -> list[dict]:
     with db_session() as db:
         rows = db.scalars(select(AnalysisEvent).where(AnalysisEvent.classification.in_(["HIGH", "CRITICAL"])).order_by(AnalysisEvent.created_at.desc()).limit(limit)).all()
-        return [{"id": r.id, "session_id": r.session_id, "created_at": r.created_at.isoformat(), "overall_risk": r.overall_risk, "classification": r.classification, "recommended_action": r.recommended_action, "reasons": r.reasons, "context": r.context} for r in rows]
+        return [{"id": r.id, "session_id": r.session_id, "created_at": aware_utc(r.created_at).isoformat(), "overall_risk": r.overall_risk, "classification": r.classification, "recommended_action": r.recommended_action, "reasons": r.reasons, "context": r.context} for r in rows]
 
 
 def list_sessions(limit: int = 50) -> list[dict]:
     with db_session() as db:
         rows = db.scalars(select(CallSession).order_by(CallSession.created_at.desc()).limit(limit)).all()
-        return [{"session_id": r.session_id, "profile_id": r.profile_id, "sample_rate": r.sample_rate, "status": r.status, "created_at": r.created_at.isoformat(), "ended_at": r.ended_at.isoformat() if r.ended_at else None} for r in rows]
+        return [{"session_id": r.session_id, "profile_id": r.profile_id, "sample_rate": r.sample_rate, "status": r.status, "created_at": aware_utc(r.created_at).isoformat(), "ended_at": aware_utc(r.ended_at).isoformat() if r.ended_at else None} for r in rows]
 
 
 def save_operator_event(session_id: Optional[str], event_type: str, severity: str, detail: str) -> dict:
@@ -360,4 +321,4 @@ def save_operator_event(session_id: Optional[str], event_type: str, severity: st
         row = OperatorEvent(session_id=session_id, event_type=event_type[:40], severity=severity[:20], detail=detail[:2000])
         db.add(row)
         db.flush()
-        return {"id": row.id, "session_id": row.session_id, "event_type": row.event_type, "severity": row.severity, "detail": row.detail, "created_at": row.created_at.isoformat()}
+        return {"id": row.id, "session_id": row.session_id, "event_type": row.event_type, "severity": row.severity, "detail": row.detail, "created_at": aware_utc(row.created_at).isoformat()}
