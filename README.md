@@ -16,7 +16,7 @@ A runnable prototype of a real-time **Zero-Trust Voice Security** platform. It c
 
 ## What is deliberately NOT faked
 
-Without a trained anti-spoof checkpoint, the system does **not** claim to produce a learned deepfake probability. The dashboard labels this state as `MVP forensic mode`. The handcrafted forensic anomaly score is bounded and treated only as supplementary evidence.
+Without a trained anti-spoof checkpoint, NIVRA does **not** claim to produce a learned deepfake probability. The dashboard labels this state as `MVP forensic mode`. The handcrafted forensic anomaly score is bounded and treated only as supplementary evidence.
 
 The built-in speaker embedding is an MVP feature representation, not production-grade speaker verification. Production should replace it with a calibrated ECAPA/x-vector/SASV model and evaluate it on the actual target domain.
 
@@ -38,7 +38,7 @@ Open `http://localhost:8000`, allow microphone access, optionally enroll a 6-sec
 Set:
 
 ```bash
-export VOXTRUST_ANTISPOOF_TORCHSCRIPT=/absolute/path/to/antispoof.pt
+export NIVRA_ANTISPOOF_TORCHSCRIPT=/absolute/path/to/antispoof.pt
 ```
 
 Expected interface:
@@ -46,6 +46,8 @@ Expected interface:
 - sample rate: 16 kHz
 - input: float tensor `[batch, samples]`
 - output: `[B]`, `[B,1]` logit or `[B,2]` logits where index 1 is spoof
+
+For backward compatibility, older local setups using `VOXTRUST_ANTISPOOF_TORCHSCRIPT` are still accepted, but new deployments should use the NIVRA variable.
 
 **Validate the exact output convention for your checkpoint before use.** Official ASVspoof 5 baseline code is a suitable reference for building the model wrapper around AASIST or RawNet2.
 
@@ -89,4 +91,4 @@ tests/
 - ASVspoof 5 official baselines: https://github.com/asvspoof-challenge/asvspoof5
 - AASIST reference implementation: https://github.com/clovaai/aasist
 
-The build follows a defense-in-depth architecture rather than treating one binary classifier as the product.
+NIVRA follows a defense-in-depth architecture rather than treating one binary classifier as the product.
