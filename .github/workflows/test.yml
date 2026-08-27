@@ -26,13 +26,39 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Compile Python source
-        run: python -m compileall -q app tests
+        run: python -m compileall -q app tests scripts migrations
       - name: Run test suite
         env:
           COOKIE_SECURE: "0"
           AUTH_PEPPER: "ci-only-auth-pepper-not-for-production-123456789"
-          AUTH_ALLOWED_EMAILS: "security-test@example.com"
+          REGISTRATION_MODE: "public"
         run: python -m pytest -q
+
+  migration:
+    name: Database migration smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Upgrade empty database to head
+        env:
+          DATABASE_URL: sqlite:////tmp/vajranakh-migration.db
+        run: alembic upgrade head
+      - name: Verify schema revision
+        env:
+          DATABASE_URL: sqlite:////tmp/vajranakh-migration.db
+        run: alembic current
+      - name: Downgrade and upgrade again
+        env:
+          DATABASE_URL: sqlite:////tmp/vajranakh-migration.db
+        run: |
+          alembic downgrade base
+          alembic upgrade head
 
   repository-hygiene:
     name: Repository hygiene
@@ -44,5 +70,5 @@ jobs:
         shell: bash
         run: |
           test ! -f .env
-          ! find data -type f \( -name '*.db' -o -name '*.sqlite' \) -print -quit 2>/dev/null | grep -q .
+          ! find data -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print -quit 2>/dev/null | grep -q .
           ! git ls-files | grep -E '(^|/)(\.env|.*\.(db|sqlite|sqlite3))$'
