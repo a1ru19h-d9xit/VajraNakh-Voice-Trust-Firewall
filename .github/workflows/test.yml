@@ -4,15 +4,31 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  pytest:
-    name: VAJRANAKH test suite
+  test:
+    name: VAJRANAKH launch checks
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
-      - run: pip install -r requirements.txt
-      - run: pytest -q
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compile Python source
+        run: python -m compileall -q app tests
+      - name: Run test suite
+        env:
+          COOKIE_SECURE: "0"
+          AUTH_PEPPER: "ci-only-auth-pepper-not-for-production-123456789"
+        run: pytest -q
+      - name: Reject committed runtime secrets and databases
+        shell: bash
+        run: |
+          test ! -f .env
+          ! find data -type f \( -name '*.db' -o -name '*.sqlite' \) -print -quit 2>/dev/null | grep -q .
