@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import json
 import re
 import uuid
-from typing import Callable, Optional
+from typing import Callable
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -11,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .database import AnalysisEvent, AuthSession, CallSession, OperatorEvent, SecurityEvent, User, VoiceProfile, engine, utcnow
+from .database import AnalysisEvent, AuthSession, CallSession, OperatorEvent, SecurityEvent, User, VoiceProfile, engine, list_incidents, list_voice_profiles, utcnow
 from .feature_store import (
     create_api_credential,
     create_integration,
@@ -23,16 +22,17 @@ from .feature_store import (
     list_devices,
     list_integrations,
     remember_device,
+    resolve_api_credential,
     revoke_api_credential,
     save_policy,
 )
 
-ALLOWED_SCOPES = {"analysis:read", "analysis:write", "incidents:read", "profiles:read"}
+ALLOWED_SCOPES = {"incidents:read", "profiles:read", "model:read"}
 
 
 class ApiKeyCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    scopes: list[str] = Field(default_factory=lambda: ["analysis:read", "analysis:write"], min_length=1, max_length=8)
+    scopes: list[str] = Field(default_factory=lambda: ["incidents:read", "profiles:read", "model:read"], min_length=1, max_length=8)
 
 
 class PolicyIn(BaseModel):
@@ -77,11 +77,37 @@ def _validate_https_endpoint(value: str) -> str:
     return value.strip()
 
 
-def build_feature_router(
-    require_user: Callable,
-    require_csrf: Callable,
-    digest: Callable[[str], str],
-) -> APIRouter:
+def _service_credential(authorization: str | None) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Bearer API credential required")
+    token = authorization[7:].strip()
+    if not token.startswith("vj_live_"):
+        raise HTTPException(401, "Invalid API credential")
+    credential = resolve_api_credential(token)
+    if not credential:
+        raise HTTPException(401, "Invalid or revoked API credential")
+    return credential
+
+
+def _require_scope(authorization: str | None, scope: str) -> dict:
+    credential = _service_credential(authorization)
+    if scope not in credential["scopes"]:
+        raise HTTPException(403, f"API credential missing required scope: {scope}")
+    return credential
+
+
+def _model_traceability_payload() -> dict:
+    return {
+        "product": "VAJRANAKH",
+        "risk_engine": "context-fusion-v2",
+        "speaker_verification": "mfcc-mvp-not-biometric-grade",
+        "anti_spoof": "runtime-configured-checkpoint-or-no-learned-model",
+        "policy_invariant": "high-risk actions require independent verification",
+        "disclosure": "Production accuracy must be measured on a documented, generator-disjoint evaluation set before publishing accuracy claims.",
+    }
+
+
+def build_feature_router(require_user: Callable, require_csrf: Callable, digest: Callable[[str], str]) -> APIRouter:
     init_feature_store()
     router = APIRouter(prefix="/api")
 
@@ -144,7 +170,6 @@ def build_feature_router(
         scopes = sorted(set(payload.scopes))
         if any(scope not in ALLOWED_SCOPES for scope in scopes):
             raise HTTPException(400, "Unsupported API scope")
-        # Raw token is intentionally returned once and never persisted in plaintext.
         return {"credential": create_api_credential(user["user_id"], payload.name, scopes)}
 
     @router.delete("/api-credentials/{credential_id}")
@@ -153,6 +178,26 @@ def build_feature_router(
             raise HTTPException(404, "Credential not found")
         return {"ok": True}
 
+    @router.get("/v1/whoami")
+    def service_whoami(authorization: str | None = Header(default=None)):
+        credential = _service_credential(authorization)
+        return {"authenticated": True, "credential_id": credential["credential_id"], "scopes": credential["scopes"]}
+
+    @router.get("/v1/incidents")
+    def service_incidents(limit: int = 50, authorization: str | None = Header(default=None)):
+        credential = _require_scope(authorization, "incidents:read")
+        return {"items": list_incidents(credential["user_id"], max(1, min(limit, 200)))}
+
+    @router.get("/v1/profiles")
+    def service_profiles(limit: int = 100, authorization: str | None = Header(default=None)):
+        credential = _require_scope(authorization, "profiles:read")
+        return {"items": list_voice_profiles(credential["user_id"], max(1, min(limit, 200)))}
+
+    @router.get("/v1/model")
+    def service_model(authorization: str | None = Header(default=None)):
+        _require_scope(authorization, "model:read")
+        return _model_traceability_payload()
+
     @router.get("/integrations")
     def integrations(user: dict = Depends(require_user)):
         return {"items": list_integrations(user["user_id"])}
@@ -160,7 +205,6 @@ def build_feature_router(
     @router.post("/integrations")
     def add_integration(payload: IntegrationIn, user: dict = Depends(require_user), _: None = Depends(require_csrf)):
         endpoint = _validate_https_endpoint(payload.endpoint)
-        # Signing secret is intentionally returned once. Delivery workers are a deployment-time integration.
         return {"integration": create_integration(user["user_id"], payload.name, endpoint, payload.kind)}
 
     @router.delete("/integrations/{integration_id}")
@@ -195,7 +239,6 @@ def build_feature_router(
         if payload.confirmation.strip().upper() != "DELETE VAJRANAKH":
             raise HTTPException(400, "Confirmation phrase is incorrect")
         uid = user["user_id"]
-        # Feature tables do not share database FKs with the core schema, so delete them explicitly.
         with Session(engine) as db:
             from .feature_store import ApiCredential, IntegrationEndpoint, TrustedDevice, UserPolicy
             for model in (ApiCredential, IntegrationEndpoint, TrustedDevice):
@@ -212,13 +255,6 @@ def build_feature_router(
 
     @router.get("/model/traceability")
     def model_traceability(user: dict = Depends(require_user)):
-        return {
-            "product": "VAJRANAKH",
-            "risk_engine": "context-fusion-v2",
-            "speaker_verification": "mfcc-mvp-not-biometric-grade",
-            "anti_spoof": "runtime-configured-checkpoint-or-no-learned-model",
-            "policy_invariant": "high-risk actions require independent verification",
-            "disclosure": "Production accuracy must be measured on a documented, generator-disjoint evaluation set before publishing accuracy claims.",
-        }
+        return _model_traceability_payload()
 
     return router
