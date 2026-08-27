@@ -1,25 +1,636 @@
-const $=id=>document.getElementById(id);const state={running:false,ws:null,ctx:null,source:null,processor:null,stream:null,events:[],enrolling:false,enrollSamples:[],sessionId:null,lastLevel:null};
-function cookie(name){return document.cookie.split('; ').find(v=>v.startsWith(name+'='))?.split('=')[1]||''}
-function csrfHeaders(extra={}){return{...extra,'X-CSRF-Token':decodeURIComponent(cookie('vajranakh_csrf'))}}
-async function api(url,opts={}){const r=await fetch(url,opts);if(r.status===401&&location.pathname==='/app'){location.href='/login';throw new Error('Authentication required')}return r}
-function initLanding(){const els=[...document.querySelectorAll('.reveal')];if(!els.length)return;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;if(reduced){els.forEach(e=>e.classList.add('in'));return}const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.12});els.forEach(e=>io.observe(e));const visual=document.querySelector('.hero-visual');if(visual){window.addEventListener('pointermove',e=>{const x=(e.clientX/innerWidth-.5)*8,y=(e.clientY/innerHeight-.5)*8;visual.style.transform=`translate3d(${x}px,${y}px,0)`},{passive:true})}}
-function initLogin(){const ef=$('emailForm');if(!ef)return;const cf=$('codeForm'),msg=$('authMessage'),email=$('email'),code=$('code');const show=t=>msg.textContent=t;ef.addEventListener('submit',async e=>{e.preventDefault();show('Sending secure code…');const r=await fetch('/api/auth/request-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email.value.trim()})});const d=await r.json();if(!r.ok){show(d.detail||'Could not send code');return}ef.hidden=true;cf.hidden=false;show('If this address is authorized, a verification code has been sent.');code.focus()});cf.addEventListener('submit',async e=>{e.preventDefault();show('Verifying…');const r=await fetch('/api/auth/verify-otp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:email.value.trim(),code:code.value.trim()})});const d=await r.json();if(!r.ok){show(d.detail||'Verification failed');return}location.href='/app'});$('backBtn').onclick=()=>{cf.hidden=true;ef.hidden=false;code.value='';show('')}}
-function contextPayload(){return{transaction_amount:Number($('amount').value||0),new_beneficiary:$('newBeneficiary').checked,privileged_action:$('privileged').checked,unknown_device:$('unknownDevice').checked,caller_known:$('callerKnown').checked,urgency_language:$('urgency').checked}}
-function setBar(id,val){$(id).style.width=`${Math.max(0,Math.min(100,(val||0)*100))}%`}
-function pct(v){return v==null?'Unavailable':`${Math.round(v*100)}%`}
-function addEvent(level,title,detail,time=null){if(!$('timeline'))return;if($('timeline').querySelector('.empty'))$('timeline').innerHTML='';const e=document.createElement('div');e.className=`event ${level.toLowerCase()}`;const stamp=time?new Date(time):new Date();e.innerHTML=`<strong>${stamp.toLocaleTimeString()} · ${title}</strong><p>${detail}</p>`;$('timeline').prepend(e);state.events.push({level,title,detail});$('incidentCount').textContent=state.events.filter(x=>x.level==='HIGH'||x.level==='CRITICAL').length}
-async function health(){const r=await api('/api/security/status');if(!r.ok)return;const d=await r.json();const db=d.database==='ok'?'Database connected':'Database unavailable';if(d.anti_spoof_model==='configured'){$('modelMode').textContent='Learned anti-spoof active';$('modelNote').textContent=`${db}. Configured anti-spoof model contributes to live risk.`}else{$('modelMode').textContent='MVP forensic mode';$('modelNote').textContent=`${db}. Learned anti-spoof checkpoint is not configured.`}}
-async function loadMe(){const r=await api('/api/auth/me');if(!r.ok)return;const d=await r.json();$('userEmail').textContent=d.user.email}
-async function loadIncidents(){const r=await api('/api/incidents?limit=20');if(!r.ok)return;const d=await r.json();if(!d.items?.length)return;$('timeline').innerHTML='';state.events=[];[...d.items].reverse().forEach(x=>addEvent(x.classification,`${x.classification} · risk ${x.overall_risk}`,x.reasons?.[0]||x.recommended_action,x.created_at))}
-async function persistOperator(event_type,severity,detail){await api('/api/events',{method:'POST',headers:csrfHeaders({'Content-Type':'application/json'}),body:JSON.stringify({session_id:state.sessionId,event_type,severity,detail})})}
-function updateUI(d){const r=d.risk;$('score').textContent=r.overall_risk;const deg=Math.round(r.overall_risk*3.6),color=r.overall_risk>=80?'#ff657a':r.overall_risk>=60?'#f09957':r.overall_risk>=30?'#f6c760':'#67e8c5';$('scoreRing').style.background=`conic-gradient(${color} ${deg}deg,#17202a ${deg}deg)`;$('statusPill').textContent=r.classification;$('statusPill').className=`pill ${r.classification.toLowerCase()}`;$('confidence').textContent=`Confidence ${pct(r.confidence)}`;$('forensicLabel').textContent=pct(r.forensic_anomaly);setBar('forensicBar',r.forensic_anomaly);$('spoofLabel').textContent=pct(r.learned_spoof_probability);setBar('spoofBar',r.learned_spoof_probability||0);$('speakerLabel').textContent=r.speaker_match==null?'Not enrolled / insufficient':pct(r.speaker_match);setBar('speakerBar',r.speaker_match||0);$('contextLabel').textContent=pct(r.context_risk);setBar('contextBar',r.context_risk);$('qualityLabel').textContent=pct(r.quality_score);setBar('qualityBar',r.quality_score);$('evidence').innerHTML=r.reasons.map(x=>`<div class="evidence-item">${x}</div>`).join('');const map={LOW:['Continue with monitoring','No strong risk signal in this analysis window.'],ELEVATED:['Enhanced monitoring','Risk is elevated. Avoid bypassing normal verification.'],HIGH:['Independent verification required','Do not authorize the requested action from voice alone.'],CRITICAL:['Pause sensitive action','Critical interaction risk. Verify through a trusted independent channel.']},a=map[r.classification]||map.HIGH;$('actionTitle').textContent=a[0];$('actionText').textContent=a[1];if(['HIGH','CRITICAL'].includes(r.classification)&&state.lastLevel!==r.classification)addEvent(r.classification,`${r.classification} interaction risk`,r.reasons[0]||r.recommended_action);state.lastLevel=r.classification}
-function downsampleToInt16(input,inputRate,outputRate=16000){if(outputRate>inputRate)outputRate=inputRate;const ratio=inputRate/outputRate,len=Math.round(input.length/ratio),out=new Int16Array(len);for(let i=0;i<len;i++){const start=Math.round(i*ratio),end=Math.min(input.length,Math.round((i+1)*ratio));let sum=0,c=0;for(let j=start;j<end;j++){sum+=input[j];c++}const s=Math.max(-1,Math.min(1,sum/Math.max(1,c)));out[i]=s<0?s*0x8000:s*0x7fff}return out}
-async function start(){if(state.running){stop();return}state.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});state.ctx=new(window.AudioContext||window.webkitAudioContext)();state.source=state.ctx.createMediaStreamSource(state.stream);state.processor=state.ctx.createScriptProcessor(4096,1,1);state.source.connect(state.processor);state.processor.connect(state.ctx.destination);const proto=location.protocol==='https:'?'wss':'ws';state.ws=new WebSocket(`${proto}://${location.host}/ws/analyze`);state.ws.binaryType='arraybuffer';state.ws.onopen=()=>{state.ws.send(JSON.stringify({type:'config',sample_rate:16000,profile_id:$('profileId').value.trim()||null,context:contextPayload()}));$('connection').textContent='LIVE';$('connection').className='pill low'};state.ws.onclose=e=>{if(e.code===4401){location.href='/login';return}if(state.running){$('connection').textContent='OFFLINE';$('connection').className='pill neutral'}};state.ws.onmessage=ev=>{const d=JSON.parse(ev.data);if(d.type==='session'){state.sessionId=d.session_id;$('sessionId').textContent=d.session_id;addEvent('LOW','Session started',d.session_id)}if(d.type==='analysis')updateUI(d);if(d.type==='error')addEvent('HIGH','Backend error',d.detail)};state.processor.onaudioprocess=e=>{const ch=e.inputBuffer.getChannelData(0);drawWave(ch);const pcm=downsampleToInt16(ch,state.ctx.sampleRate,16000);if(state.ws?.readyState===1)state.ws.send(pcm.buffer);if(state.enrolling)state.enrollSamples.push(new Float32Array(ch))};state.running=true;$('startBtn').textContent='Stop analysis'}
-function stop(){state.running=false;$('startBtn').textContent='Start live analysis';$('connection').textContent='OFFLINE';$('connection').className='pill neutral';if(state.processor)state.processor.disconnect();if(state.source)state.source.disconnect();if(state.ctx)state.ctx.close();if(state.stream)state.stream.getTracks().forEach(t=>t.stop());if(state.ws)state.ws.close();state.processor=state.source=state.ctx=state.stream=state.ws=null;state.sessionId=null}
-function drawWave(samples){const c=$('wave'),x=c.getContext('2d'),w=c.width,h=c.height;x.clearRect(0,0,w,h);x.strokeStyle='#67e8c5';x.lineWidth=2;x.beginPath();const step=Math.max(1,Math.floor(samples.length/w));for(let i=0;i<w;i++){const v=samples[i*step]||0,yy=h/2-v*h*.38;i?x.lineTo(i,yy):x.moveTo(i,yy)}x.stroke()}
-function mergeFloat32(chunks){const n=chunks.reduce((a,c)=>a+c.length,0),out=new Float32Array(n);let o=0;chunks.forEach(c=>{out.set(c,o);o+=c.length});return out}
-function wavBlob(samples,sr){const b=new ArrayBuffer(44+samples.length*2),v=new DataView(b),s=(o,t)=>[...t].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));s(0,'RIFF');v.setUint32(4,36+samples.length*2,true);s(8,'WAVE');s(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);s(36,'data');v.setUint32(40,samples.length*2,true);let o=44;for(const q of samples){const z=Math.max(-1,Math.min(1,q));v.setInt16(o,z<0?z*32768:z*32767,true);o+=2}return new Blob([v],{type:'audio/wav'})}
-function downsampleFloat(input,inputRate,outputRate){if(outputRate>=inputRate)return input;const ratio=inputRate/outputRate,len=Math.round(input.length/ratio),out=new Float32Array(len);for(let i=0;i<len;i++){const a=Math.round(i*ratio),b=Math.min(input.length,Math.round((i+1)*ratio));let sum=0;for(let j=a;j<b;j++)sum+=input[j];out[i]=sum/Math.max(1,b-a)}return out}
-async function enroll(){const id=$('profileId').value.trim();if(!id){addEvent('HIGH','Enrollment blocked','Enter a profile ID before enrollment.');return}if(!state.running){await start();await new Promise(r=>setTimeout(r,500))}state.enrolling=true;state.enrollSamples=[];$('enrollBtn').disabled=true;$('enrollBtn').textContent='Recording…';await new Promise(r=>setTimeout(r,6000));state.enrolling=false;const raw=mergeFloat32(state.enrollSamples),pcm=downsampleFloat(raw,state.ctx?.sampleRate||48000,16000),blob=wavBlob(pcm,16000),fd=new FormData();fd.append('audio',blob,'enrollment.wav');fd.append('profile_id',id);const resp=await api('/api/enroll',{method:'POST',headers:csrfHeaders(),body:fd}),d=await resp.json();if(!resp.ok)addEvent('HIGH','Enrollment failed',d.detail||'Unknown error');else addEvent('LOW','Voice profile enrolled',`${d.profile_id} · ${d.embedding_dim} dimensions`);$('enrollBtn').disabled=false;$('enrollBtn').textContent='Record 6s enrollment'}
-function initConsole(){if(!$('startBtn'))return;['amount','newBeneficiary','privileged','unknownDevice','callerKnown','urgency'].forEach(id=>$(id).addEventListener('change',()=>{if(state.ws?.readyState===1)state.ws.send(JSON.stringify({type:'context',context:contextPayload()}))}));$('startBtn').onclick=()=>start().catch(e=>addEvent('HIGH','Microphone error',e.message));$('enrollBtn').onclick=()=>enroll().catch(e=>addEvent('HIGH','Enrollment error',e.message));$('verifyBtn').onclick=async()=>{const detail='Independent device verification requested. External passkey/push integration is still required.';addEvent('LOW','Independent verification initiated',detail);await persistOperator('VERIFY_DEVICE','INFO',detail)};$('pauseBtn').onclick=async()=>{const detail='Operator paused the current sensitive workflow pending independent verification.';addEvent('CRITICAL','Sensitive action paused',detail);await persistOperator('PAUSE_ACTION','CRITICAL',detail)};$('clearBtn').onclick=()=>{$('timeline').innerHTML='<div class="empty">No security events in this view.</div>';state.events=[];$('incidentCount').textContent='0'};$('logoutBtn').onclick=async()=>{await api('/api/auth/logout',{method:'POST',headers:csrfHeaders()});location.href='/'};health();loadMe();loadIncidents()}
-initLanding();initLogin();initConsole();
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  running: false,
+  ws: null,
+  ctx: null,
+  source: null,
+  processor: null,
+  silentGain: null,
+  stream: null,
+  events: [],
+  enrolling: false,
+  enrollSamples: [],
+  sessionId: null,
+  lastLevel: null,
+  profiles: [],
+};
+
+function cookie(name) {
+  return document.cookie.split('; ').find((v) => v.startsWith(`${name}=`))?.split('=')[1] || '';
+}
+
+function csrfHeaders(extra = {}) {
+  return { ...extra, 'X-CSRF-Token': decodeURIComponent(cookie('vajranakh_csrf')) };
+}
+
+async function api(url, opts = {}) {
+  const response = await fetch(url, opts);
+  if (response.status === 401 && location.pathname === '/app') {
+    location.href = '/login';
+    throw new Error('Authentication required');
+  }
+  return response;
+}
+
+function safeText(value) {
+  return value == null ? '' : String(value);
+}
+
+function initLanding() {
+  const elements = [...document.querySelectorAll('.reveal')];
+  if (!elements.length) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) {
+    elements.forEach((element) => element.classList.add('in'));
+    return;
+  }
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) {
+        entry.target.classList.add('in');
+        observer.unobserve(entry.target);
+      }
+    });
+  }, { threshold: 0.12 });
+  elements.forEach((element) => observer.observe(element));
+
+  const visual = document.querySelector('.hero-visual');
+  if (visual && matchMedia('(pointer:fine)').matches) {
+    window.addEventListener('pointermove', (event) => {
+      const x = (event.clientX / innerWidth - 0.5) * 8;
+      const y = (event.clientY / innerHeight - 0.5) * 8;
+      visual.style.transform = `translate3d(${x}px,${y}px,0)`;
+    }, { passive: true });
+  }
+}
+
+function initLogin() {
+  const emailForm = $('emailForm');
+  if (!emailForm) return;
+  const codeForm = $('codeForm');
+  const message = $('authMessage');
+  const email = $('email');
+  const code = $('code');
+  const show = (text) => { message.textContent = text; };
+
+  emailForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    show('Sending secure verification code…');
+    const response = await fetch('/api/auth/request-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.value.trim() }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      show(data.detail || 'Could not send verification code');
+      return;
+    }
+    emailForm.hidden = true;
+    codeForm.hidden = false;
+    show('Verification code sent. Enter it to sign in or create your account.');
+    code.focus();
+  });
+
+  codeForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    show('Verifying…');
+    const response = await fetch('/api/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.value.trim(), code: code.value.trim() }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      show(data.detail || 'Verification failed');
+      return;
+    }
+    location.href = '/app';
+  });
+
+  $('backBtn').onclick = () => {
+    codeForm.hidden = true;
+    emailForm.hidden = false;
+    code.value = '';
+    show('');
+  };
+}
+
+function contextPayload() {
+  return {
+    transaction_amount: Number($('amount').value || 0),
+    new_beneficiary: $('newBeneficiary').checked,
+    privileged_action: $('privileged').checked,
+    unknown_device: $('unknownDevice').checked,
+    caller_known: $('callerKnown').checked,
+    urgency_language: $('urgency').checked,
+  };
+}
+
+function setBar(id, value) {
+  $(id).style.width = `${Math.max(0, Math.min(100, (value || 0) * 100))}%`;
+}
+
+function pct(value) {
+  return value == null ? 'Unavailable' : `${Math.round(value * 100)}%`;
+}
+
+function addEvent(level, title, detail, at = null) {
+  const timeline = $('timeline');
+  if (!timeline) return;
+  if (timeline.querySelector('.empty')) timeline.replaceChildren();
+
+  const event = document.createElement('div');
+  event.className = `event ${safeText(level).toLowerCase()}`;
+  const heading = document.createElement('strong');
+  const body = document.createElement('p');
+  const stamp = at ? new Date(at) : new Date();
+  heading.textContent = `${stamp.toLocaleTimeString()} · ${safeText(title)}`;
+  body.textContent = safeText(detail);
+  event.append(heading, body);
+  timeline.prepend(event);
+
+  state.events.push({ level, title, detail });
+  $('incidentCount').textContent = String(state.events.filter((item) => ['HIGH', 'CRITICAL'].includes(item.level)).length);
+}
+
+async function health() {
+  const response = await api('/api/security/status');
+  if (!response.ok) return;
+  const data = await response.json();
+  const db = data.database === 'ok' ? 'Database connected' : 'Database unavailable';
+  if (data.anti_spoof_model === 'configured') {
+    $('modelMode').textContent = 'Learned anti-spoof active';
+    $('modelNote').textContent = `${db}. Configured anti-spoof model contributes to live risk.`;
+  } else {
+    $('modelMode').textContent = 'Forensic fallback mode';
+    $('modelNote').textContent = `${db}. A trained anti-spoof checkpoint is not yet configured; synthetic-speech confidence remains limited.`;
+  }
+}
+
+async function loadMe() {
+  const response = await api('/api/auth/me');
+  if (!response.ok) return;
+  const data = await response.json();
+  $('userEmail').textContent = data.user.display_name || data.user.email;
+  if ($('displayName')) $('displayName').value = data.user.display_name || '';
+}
+
+async function loadIncidents() {
+  const response = await api('/api/incidents?limit=20');
+  if (!response.ok) return;
+  const data = await response.json();
+  if (!data.items?.length) return;
+  $('timeline').replaceChildren();
+  state.events = [];
+  [...data.items].reverse().forEach((item) => {
+    addEvent(item.classification, `${item.classification} · risk ${item.overall_risk}`, item.reasons?.[0] || item.recommended_action, item.created_at);
+  });
+}
+
+function renderProfiles() {
+  const select = $('profileId');
+  const list = $('profileList');
+  if (!select || !list) return;
+
+  const selected = select.value;
+  select.replaceChildren();
+  const emptyOption = document.createElement('option');
+  emptyOption.value = '';
+  emptyOption.textContent = 'No profile selected';
+  select.append(emptyOption);
+
+  list.replaceChildren();
+  if (!state.profiles.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No voice profiles yet. Create one to begin enrollment.';
+    list.append(empty);
+  }
+
+  state.profiles.forEach((profile) => {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = `${profile.name}${profile.enrolled ? ' · enrolled' : ' · not enrolled'}`;
+    select.append(option);
+
+    const row = document.createElement('div');
+    row.className = 'profile-row';
+    const info = document.createElement('div');
+    const name = document.createElement('strong');
+    const status = document.createElement('span');
+    name.textContent = profile.name;
+    status.textContent = profile.enrolled ? `Enrolled · ${profile.embedding_dim || 0} dimensions` : 'Enrollment required';
+    info.append(name, status);
+
+    const actions = document.createElement('div');
+    const useButton = document.createElement('button');
+    useButton.type = 'button';
+    useButton.className = 'text-btn';
+    useButton.textContent = 'Use';
+    useButton.onclick = () => {
+      select.value = profile.id;
+      select.dispatchEvent(new Event('change'));
+    };
+    const deleteButton = document.createElement('button');
+    deleteButton.type = 'button';
+    deleteButton.className = 'text-btn danger-text';
+    deleteButton.textContent = 'Delete';
+    deleteButton.onclick = () => deleteProfile(profile.id, profile.name);
+    actions.append(useButton, deleteButton);
+    row.append(info, actions);
+    list.append(row);
+  });
+
+  if (selected && state.profiles.some((profile) => profile.id === selected)) select.value = selected;
+  $('profileCount').textContent = String(state.profiles.length);
+}
+
+async function loadProfiles() {
+  const response = await api('/api/profiles');
+  if (!response.ok) return;
+  const data = await response.json();
+  state.profiles = data.items || [];
+  renderProfiles();
+}
+
+async function createProfile(name) {
+  const response = await api('/api/profiles', {
+    method: 'POST',
+    headers: csrfHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ name }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || 'Could not create profile');
+  await loadProfiles();
+  $('profileId').value = data.profile.id;
+  addEvent('LOW', 'Voice profile created', data.profile.name);
+}
+
+async function deleteProfile(profileId, name) {
+  if (!confirm(`Delete the voice profile “${name}”? This also removes its stored enrollment embedding.`)) return;
+  const response = await api(`/api/profiles/${encodeURIComponent(profileId)}`, {
+    method: 'DELETE',
+    headers: csrfHeaders(),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    addEvent('HIGH', 'Profile deletion failed', data.detail || 'Could not delete profile');
+    return;
+  }
+  if ($('profileId').value === profileId) $('profileId').value = '';
+  await loadProfiles();
+  addEvent('LOW', 'Voice profile deleted', name);
+}
+
+async function persistOperator(eventType, severity, detail) {
+  await api('/api/events', {
+    method: 'POST',
+    headers: csrfHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ session_id: state.sessionId, event_type: eventType, severity, detail }),
+  });
+}
+
+function updateUI(data) {
+  const risk = data.risk;
+  $('score').textContent = risk.overall_risk;
+  const deg = Math.round(risk.overall_risk * 3.6);
+  const color = risk.overall_risk >= 80 ? '#ff657a' : risk.overall_risk >= 60 ? '#f09957' : risk.overall_risk >= 30 ? '#f6c760' : '#67e8c5';
+  $('scoreRing').style.background = `conic-gradient(${color} ${deg}deg,#17202a ${deg}deg)`;
+  $('statusPill').textContent = risk.classification;
+  $('statusPill').className = `pill ${risk.classification.toLowerCase()}`;
+  $('confidence').textContent = `Confidence ${pct(risk.confidence)}`;
+  $('forensicLabel').textContent = pct(risk.forensic_anomaly);
+  setBar('forensicBar', risk.forensic_anomaly);
+  $('spoofLabel').textContent = pct(risk.learned_spoof_probability);
+  setBar('spoofBar', risk.learned_spoof_probability || 0);
+  $('speakerLabel').textContent = risk.speaker_match == null ? 'Not enrolled / insufficient' : pct(risk.speaker_match);
+  setBar('speakerBar', risk.speaker_match || 0);
+  $('contextLabel').textContent = pct(risk.context_risk);
+  setBar('contextBar', risk.context_risk);
+  $('qualityLabel').textContent = pct(risk.quality_score);
+  setBar('qualityBar', risk.quality_score);
+
+  const evidence = $('evidence');
+  evidence.replaceChildren();
+  (risk.reasons || []).forEach((reason) => {
+    const item = document.createElement('div');
+    item.className = 'evidence-item';
+    item.textContent = safeText(reason);
+    evidence.append(item);
+  });
+
+  const copy = {
+    LOW: ['Continue with monitoring', 'No strong risk signal in this analysis window.'],
+    ELEVATED: ['Enhanced monitoring', 'Risk is elevated. Avoid bypassing normal verification.'],
+    HIGH: ['Independent verification required', 'Do not authorize the requested action from voice alone.'],
+    CRITICAL: ['Pause sensitive action', 'Critical interaction risk. Verify through a trusted independent channel.'],
+  };
+  const action = copy[risk.classification] || copy.HIGH;
+  $('actionTitle').textContent = action[0];
+  $('actionText').textContent = action[1];
+  if (['HIGH', 'CRITICAL'].includes(risk.classification) && state.lastLevel !== risk.classification) {
+    addEvent(risk.classification, `${risk.classification} interaction risk`, risk.reasons?.[0] || risk.recommended_action);
+  }
+  state.lastLevel = risk.classification;
+}
+
+function downsampleToInt16(input, inputRate, outputRate = 16000) {
+  if (outputRate > inputRate) outputRate = inputRate;
+  const ratio = inputRate / outputRate;
+  const length = Math.round(input.length / ratio);
+  const out = new Int16Array(length);
+  for (let i = 0; i < length; i += 1) {
+    const start = Math.round(i * ratio);
+    const end = Math.min(input.length, Math.round((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j += 1) {
+      sum += input[j];
+      count += 1;
+    }
+    const sample = Math.max(-1, Math.min(1, sum / Math.max(1, count)));
+    out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return out;
+}
+
+async function start() {
+  if (state.running) {
+    stop();
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is not supported in this browser. Use a current browser over HTTPS.');
+
+  state.stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) throw new Error('Web Audio is not supported in this browser.');
+  state.ctx = new AudioContextClass();
+  if (state.ctx.state === 'suspended') await state.ctx.resume();
+  state.source = state.ctx.createMediaStreamSource(state.stream);
+  state.processor = state.ctx.createScriptProcessor(4096, 1, 1);
+  state.silentGain = state.ctx.createGain();
+  state.silentGain.gain.value = 0;
+  state.source.connect(state.processor);
+  state.processor.connect(state.silentGain);
+  state.silentGain.connect(state.ctx.destination);
+
+  const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+  state.ws = new WebSocket(`${protocol}://${location.host}/ws/analyze`);
+  state.ws.binaryType = 'arraybuffer';
+  state.ws.onopen = () => {
+    state.ws.send(JSON.stringify({
+      type: 'config',
+      sample_rate: 16000,
+      profile_id: $('profileId').value || null,
+      context: contextPayload(),
+    }));
+    $('connection').textContent = 'LIVE';
+    $('connection').className = 'pill low';
+  };
+  state.ws.onclose = (event) => {
+    if (event.code === 4401) {
+      location.href = '/login';
+      return;
+    }
+    if (state.running) {
+      $('connection').textContent = 'OFFLINE';
+      $('connection').className = 'pill neutral';
+    }
+  };
+  state.ws.onerror = () => addEvent('HIGH', 'Connection error', 'The live analysis connection could not be established.');
+  state.ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    if (data.type === 'session') {
+      state.sessionId = data.session_id;
+      $('sessionId').textContent = data.session_id;
+      addEvent('LOW', 'Session started', data.session_id);
+    }
+    if (data.type === 'analysis') updateUI(data);
+    if (data.type === 'error') addEvent('HIGH', 'Backend error', data.detail);
+  };
+  state.processor.onaudioprocess = (event) => {
+    const channel = event.inputBuffer.getChannelData(0);
+    drawWave(channel);
+    const pcm = downsampleToInt16(channel, state.ctx.sampleRate, 16000);
+    if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(pcm.buffer);
+    if (state.enrolling) state.enrollSamples.push(new Float32Array(channel));
+  };
+
+  state.running = true;
+  $('startBtn').textContent = 'Stop analysis';
+}
+
+function stop() {
+  state.running = false;
+  $('startBtn').textContent = 'Start live analysis';
+  $('connection').textContent = 'OFFLINE';
+  $('connection').className = 'pill neutral';
+  if (state.processor) state.processor.disconnect();
+  if (state.source) state.source.disconnect();
+  if (state.silentGain) state.silentGain.disconnect();
+  if (state.ctx) state.ctx.close();
+  if (state.stream) state.stream.getTracks().forEach((track) => track.stop());
+  if (state.ws) state.ws.close();
+  state.processor = null;
+  state.source = null;
+  state.silentGain = null;
+  state.ctx = null;
+  state.stream = null;
+  state.ws = null;
+  state.sessionId = null;
+  if ($('sessionId')) $('sessionId').textContent = 'No active session';
+}
+
+function drawWave(samples) {
+  const canvas = $('wave');
+  const context = canvas.getContext('2d');
+  const width = canvas.width;
+  const height = canvas.height;
+  context.clearRect(0, 0, width, height);
+  context.strokeStyle = '#67e8c5';
+  context.lineWidth = 2;
+  context.beginPath();
+  const step = Math.max(1, Math.floor(samples.length / width));
+  for (let i = 0; i < width; i += 1) {
+    const value = samples[i * step] || 0;
+    const y = height / 2 - value * height * 0.38;
+    if (i) context.lineTo(i, y); else context.moveTo(i, y);
+  }
+  context.stroke();
+}
+
+function mergeFloat32(chunks) {
+  const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const output = new Float32Array(size);
+  let offset = 0;
+  chunks.forEach((chunk) => {
+    output.set(chunk, offset);
+    offset += chunk.length;
+  });
+  return output;
+}
+
+function wavBlob(samples, sampleRate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const write = (offset, text) => [...text].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+  write(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  write(8, 'WAVE');
+  write(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+  let offset = 44;
+  for (const sample of samples) {
+    const clipped = Math.max(-1, Math.min(1, sample));
+    view.setInt16(offset, clipped < 0 ? clipped * 32768 : clipped * 32767, true);
+    offset += 2;
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+function downsampleFloat(input, inputRate, outputRate) {
+  if (outputRate >= inputRate) return input;
+  const ratio = inputRate / outputRate;
+  const length = Math.round(input.length / ratio);
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i += 1) {
+    const start = Math.round(i * ratio);
+    const end = Math.min(input.length, Math.round((i + 1) * ratio));
+    let sum = 0;
+    for (let j = start; j < end; j += 1) sum += input[j];
+    out[i] = sum / Math.max(1, end - start);
+  }
+  return out;
+}
+
+async function enroll() {
+  const profileId = $('profileId').value;
+  if (!profileId) {
+    addEvent('HIGH', 'Enrollment blocked', 'Create and select a voice profile before enrollment.');
+    return;
+  }
+  if (!state.running) {
+    await start();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  state.enrolling = true;
+  state.enrollSamples = [];
+  $('enrollBtn').disabled = true;
+  $('enrollBtn').textContent = 'Recording…';
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  state.enrolling = false;
+
+  const raw = mergeFloat32(state.enrollSamples);
+  const pcm = downsampleFloat(raw, state.ctx?.sampleRate || 48000, 16000);
+  const blob = wavBlob(pcm, 16000);
+  const form = new FormData();
+  form.append('audio', blob, 'enrollment.wav');
+  const response = await api(`/api/profiles/${encodeURIComponent(profileId)}/enroll`, {
+    method: 'POST',
+    headers: csrfHeaders(),
+    body: form,
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    addEvent('HIGH', 'Enrollment failed', data.detail || 'Unknown error');
+  } else {
+    addEvent('LOW', 'Voice profile enrolled', `${data.embedding_dim} dimensions stored for this account.`);
+    await loadProfiles();
+    $('profileId').value = profileId;
+  }
+  $('enrollBtn').disabled = false;
+  $('enrollBtn').textContent = 'Record 6s enrollment';
+}
+
+function registerPwa() {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+  }
+}
+
+function initConsole() {
+  if (!$('startBtn')) return;
+  ['amount', 'newBeneficiary', 'privileged', 'unknownDevice', 'callerKnown', 'urgency'].forEach((id) => {
+    $(id).addEventListener('change', () => {
+      if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify({ type: 'context', context: contextPayload() }));
+    });
+  });
+  $('profileId').addEventListener('change', () => {
+    if (state.ws?.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: 'config', sample_rate: 16000, profile_id: $('profileId').value || null, context: contextPayload() }));
+    }
+  });
+  $('startBtn').onclick = () => start().catch((error) => addEvent('HIGH', 'Microphone error', error.message));
+  $('enrollBtn').onclick = () => enroll().catch((error) => addEvent('HIGH', 'Enrollment error', error.message));
+  $('verifyBtn').onclick = async () => {
+    const detail = 'Independent device verification requested. Passkey/push provider integration is the next production step.';
+    addEvent('LOW', 'Independent verification initiated', detail);
+    await persistOperator('VERIFY_DEVICE', 'INFO', detail);
+  };
+  $('pauseBtn').onclick = async () => {
+    const detail = 'Operator paused the current sensitive workflow pending independent verification.';
+    addEvent('CRITICAL', 'Sensitive action paused', detail);
+    await persistOperator('PAUSE_ACTION', 'CRITICAL', detail);
+  };
+  $('clearBtn').onclick = () => {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No security events in this view.';
+    $('timeline').replaceChildren(empty);
+    state.events = [];
+    $('incidentCount').textContent = '0';
+  };
+  $('logoutBtn').onclick = async () => {
+    stop();
+    await api('/api/auth/logout', { method: 'POST', headers: csrfHeaders() });
+    location.href = '/';
+  };
+  $('profileForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const name = $('newProfileName').value.trim();
+    if (!name) return;
+    try {
+      await createProfile(name);
+      $('newProfileName').value = '';
+    } catch (error) {
+      addEvent('HIGH', 'Profile creation failed', error.message);
+    }
+  });
+  $('accountForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const response = await api('/api/account', {
+      method: 'PATCH',
+      headers: csrfHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ display_name: $('displayName').value.trim() || null }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      addEvent('HIGH', 'Account update failed', data.detail || 'Could not update account');
+      return;
+    }
+    $('userEmail').textContent = data.user.display_name || data.user.email;
+    addEvent('LOW', 'Account updated', 'Your display name was saved.');
+  });
+
+  health();
+  loadMe();
+  loadProfiles();
+  loadIncidents();
+}
+
+initLanding();
+initLogin();
+initConsole();
+registerPwa();
