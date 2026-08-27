@@ -9,26 +9,40 @@ permissions:
 
 jobs:
   test:
-    name: VAJRANAKH launch checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.12']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: python -m pip install -r requirements-dev.txt
       - name: Compile Python source
         run: python -m compileall -q app tests
       - name: Run test suite
         env:
           COOKIE_SECURE: "0"
           AUTH_PEPPER: "ci-only-auth-pepper-not-for-production-123456789"
-        run: pytest -q
+          AUTH_ALLOWED_EMAILS: "security-test@example.com"
+        run: python -m pytest -q
+
+  repository-hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
       - name: Reject committed runtime secrets and databases
         shell: bash
         run: |
           test ! -f .env
           ! find data -type f \( -name '*.db' -o -name '*.sqlite' \) -print -quit 2>/dev/null | grep -q .
+          ! git ls-files | grep -E '(^|/)(\.env|.*\.(db|sqlite|sqlite3))$'
