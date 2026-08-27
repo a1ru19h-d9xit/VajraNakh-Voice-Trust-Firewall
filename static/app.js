@@ -6,6 +6,7 @@ const state = {
   ctx: null,
   source: null,
   processor: null,
+  processorMode: null,
   silentGain: null,
   stream: null,
   events: [],
@@ -14,6 +15,9 @@ const state = {
   sessionId: null,
   lastLevel: null,
   profiles: [],
+  reconnectTimer: null,
+  reconnectAttempts: 0,
+  manualStop: false,
 };
 
 function cookie(name) {
@@ -58,8 +62,8 @@ function initLanding() {
   const visual = document.querySelector('.hero-visual');
   if (visual && matchMedia('(pointer:fine)').matches) {
     window.addEventListener('pointermove', (event) => {
-      const x = (event.clientX / innerWidth - 0.5) * 8;
-      const y = (event.clientY / innerHeight - 0.5) * 8;
+      const x = (event.clientX / innerWidth - 0.5) * 6;
+      const y = (event.clientY / innerHeight - 0.5) * 6;
       visual.style.transform = `translate3d(${x}px,${y}px,0)`;
     }, { passive: true });
   }
@@ -76,37 +80,53 @@ function initLogin() {
 
   emailForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    const button = event.submitter;
+    button.disabled = true;
     show('Sending secure verification code…');
-    const response = await fetch('/api/auth/request-otp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.value.trim() }),
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      show(data.detail || 'Could not send verification code');
-      return;
+    try {
+      const response = await fetch('/api/auth/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.value.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        show(data.detail || 'Could not send verification code');
+        return;
+      }
+      emailForm.hidden = true;
+      codeForm.hidden = false;
+      show('Verification code sent. Enter it to sign in or create your account.');
+      code.focus();
+    } catch (_) {
+      show('Network error. Check your connection and try again.');
+    } finally {
+      button.disabled = false;
     }
-    emailForm.hidden = true;
-    codeForm.hidden = false;
-    show('Verification code sent. Enter it to sign in or create your account.');
-    code.focus();
   });
 
   codeForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    const button = event.submitter;
+    button.disabled = true;
     show('Verifying…');
-    const response = await fetch('/api/auth/verify-otp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.value.trim(), code: code.value.trim() }),
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      show(data.detail || 'Verification failed');
-      return;
+    try {
+      const response = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.value.trim(), code: code.value.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        show(data.detail || 'Verification failed');
+        return;
+      }
+      location.href = '/app';
+    } catch (_) {
+      show('Network error. Check your connection and try again.');
+    } finally {
+      button.disabled = false;
     }
-    location.href = '/app';
   });
 
   $('backBtn').onclick = () => {
@@ -296,8 +316,8 @@ function updateUI(data) {
   const risk = data.risk;
   $('score').textContent = risk.overall_risk;
   const deg = Math.round(risk.overall_risk * 3.6);
-  const color = risk.overall_risk >= 80 ? '#ff657a' : risk.overall_risk >= 60 ? '#f09957' : risk.overall_risk >= 30 ? '#f6c760' : '#67e8c5';
-  $('scoreRing').style.background = `conic-gradient(${color} ${deg}deg,#17202a ${deg}deg)`;
+  const color = risk.overall_risk >= 80 ? '#cf4154' : risk.overall_risk >= 60 ? '#d27632' : risk.overall_risk >= 30 ? '#b97816' : '#0f8f83';
+  $('scoreRing').style.background = `conic-gradient(${color} ${deg}deg,#e7eef1 ${deg}deg)`;
   $('statusPill').textContent = risk.classification;
   $('statusPill').className = `pill ${risk.classification.toLowerCase()}`;
   $('confidence').textContent = `Confidence ${pct(risk.confidence)}`;
@@ -322,7 +342,7 @@ function updateUI(data) {
   });
 
   const copy = {
-    LOW: ['Continue with monitoring', 'No strong risk signal in this analysis window.'],
+    LOW: ['Continue with monitoring', 'No strong risk signal in this analysis window. Authorization remains governed by policy.'],
     ELEVATED: ['Enhanced monitoring', 'Risk is elevated. Avoid bypassing normal verification.'],
     HIGH: ['Independent verification required', 'Do not authorize the requested action from voice alone.'],
     CRITICAL: ['Pause sensitive action', 'Critical interaction risk. Verify through a trusted independent channel.'],
@@ -356,54 +376,68 @@ function downsampleToInt16(input, inputRate, outputRate = 16000) {
   return out;
 }
 
-async function start() {
-  if (state.running) {
-    stop();
+function processAudioChunk(channel) {
+  if (!channel?.length || !state.ctx) return;
+  drawWave(channel);
+  const pcm = downsampleToInt16(channel, state.ctx.sampleRate, 16000);
+  if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(pcm.buffer);
+  if (state.enrolling) state.enrollSamples.push(new Float32Array(channel));
+}
+
+function sendConfiguration() {
+  if (state.ws?.readyState !== WebSocket.OPEN) return;
+  state.ws.send(JSON.stringify({
+    type: 'config',
+    sample_rate: 16000,
+    profile_id: $('profileId').value || null,
+    context: contextPayload(),
+  }));
+}
+
+function scheduleReconnect() {
+  if (!state.running || state.manualStop || state.reconnectTimer) return;
+  if (state.reconnectAttempts >= 6) {
+    addEvent('HIGH', 'Connection unavailable', 'Live analysis could not reconnect after multiple attempts. Stop and restart analysis after checking connectivity.');
     return;
   }
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is not supported in this browser. Use a current browser over HTTPS.');
+  const delay = Math.min(8000, 600 * (2 ** state.reconnectAttempts));
+  state.reconnectAttempts += 1;
+  $('connection').textContent = 'RECONNECTING';
+  $('connection').className = 'pill elevated';
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    connectWebSocket();
+  }, delay);
+}
 
-  state.stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-  });
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass) throw new Error('Web Audio is not supported in this browser.');
-  state.ctx = new AudioContextClass();
-  if (state.ctx.state === 'suspended') await state.ctx.resume();
-  state.source = state.ctx.createMediaStreamSource(state.stream);
-  state.processor = state.ctx.createScriptProcessor(4096, 1, 1);
-  state.silentGain = state.ctx.createGain();
-  state.silentGain.gain.value = 0;
-  state.source.connect(state.processor);
-  state.processor.connect(state.silentGain);
-  state.silentGain.connect(state.ctx.destination);
-
+function connectWebSocket() {
+  if (!state.running || state.manualStop) return;
+  if (state.ws && [WebSocket.OPEN, WebSocket.CONNECTING].includes(state.ws.readyState)) return;
   const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
-  state.ws = new WebSocket(`${protocol}://${location.host}/ws/analyze`);
-  state.ws.binaryType = 'arraybuffer';
-  state.ws.onopen = () => {
-    state.ws.send(JSON.stringify({
-      type: 'config',
-      sample_rate: 16000,
-      profile_id: $('profileId').value || null,
-      context: contextPayload(),
-    }));
+  const ws = new WebSocket(`${protocol}://${location.host}/ws/analyze`);
+  state.ws = ws;
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    if (state.ws !== ws) return;
+    state.reconnectAttempts = 0;
+    sendConfiguration();
     $('connection').textContent = 'LIVE';
     $('connection').className = 'pill low';
   };
-  state.ws.onclose = (event) => {
+  ws.onclose = (event) => {
+    if (state.ws === ws) state.ws = null;
     if (event.code === 4401) {
       location.href = '/login';
       return;
     }
-    if (state.running) {
-      $('connection').textContent = 'OFFLINE';
-      $('connection').className = 'pill neutral';
-    }
+    if (state.running && !state.manualStop) scheduleReconnect();
   };
-  state.ws.onerror = () => addEvent('HIGH', 'Connection error', 'The live analysis connection could not be established.');
-  state.ws.onmessage = (event) => {
-    const data = JSON.parse(event.data);
+  ws.onerror = () => {
+    if (state.running) addEvent('ELEVATED', 'Connection interrupted', 'VAJRANAKH will attempt a bounded reconnect automatically.');
+  };
+  ws.onmessage = (event) => {
+    let data;
+    try { data = JSON.parse(event.data); } catch (_) { return; }
     if (data.type === 'session') {
       state.sessionId = data.session_id;
       $('sessionId').textContent = data.session_id;
@@ -412,30 +446,88 @@ async function start() {
     if (data.type === 'analysis') updateUI(data);
     if (data.type === 'error') addEvent('HIGH', 'Backend error', data.detail);
   };
-  state.processor.onaudioprocess = (event) => {
-    const channel = event.inputBuffer.getChannelData(0);
-    drawWave(channel);
-    const pcm = downsampleToInt16(channel, state.ctx.sampleRate, 16000);
-    if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(pcm.buffer);
-    if (state.enrolling) state.enrollSamples.push(new Float32Array(channel));
-  };
+}
+
+async function createAudioProcessor() {
+  state.silentGain = state.ctx.createGain();
+  state.silentGain.gain.value = 0;
+
+  if (state.ctx.audioWorklet && window.AudioWorkletNode) {
+    try {
+      await state.ctx.audioWorklet.addModule('/static/audio-worklet.js');
+      state.processor = new AudioWorkletNode(state.ctx, 'vajranakh-capture', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+      });
+      state.processor.port.onmessage = (event) => processAudioChunk(event.data);
+      state.source.connect(state.processor);
+      state.processor.connect(state.silentGain);
+      state.silentGain.connect(state.ctx.destination);
+      state.processorMode = 'AudioWorklet';
+      return;
+    } catch (error) {
+      console.warn('AudioWorklet unavailable, using compatibility processor:', error);
+    }
+  }
+
+  state.processor = state.ctx.createScriptProcessor(4096, 1, 1);
+  state.processor.onaudioprocess = (event) => processAudioChunk(event.inputBuffer.getChannelData(0));
+  state.source.connect(state.processor);
+  state.processor.connect(state.silentGain);
+  state.silentGain.connect(state.ctx.destination);
+  state.processorMode = 'ScriptProcessor compatibility';
+}
+
+async function start() {
+  if (state.running) {
+    stop();
+    return;
+  }
+  if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    throw new Error('Microphone analysis requires a secure HTTPS context.');
+  }
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is not supported in this browser. Use a current browser over HTTPS.');
+  if (!window.WebSocket) throw new Error('WebSocket support is required for live analysis.');
+
+  state.manualStop = false;
+  state.reconnectAttempts = 0;
+  state.stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) throw new Error('Web Audio is not supported in this browser.');
+  state.ctx = new AudioContextClass();
+  if (state.ctx.state === 'suspended') await state.ctx.resume();
+  state.source = state.ctx.createMediaStreamSource(state.stream);
+  await createAudioProcessor();
 
   state.running = true;
   $('startBtn').textContent = 'Stop analysis';
+  connectWebSocket();
 }
 
 function stop() {
   state.running = false;
+  state.manualStop = true;
+  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  state.reconnectAttempts = 0;
   $('startBtn').textContent = 'Start live analysis';
   $('connection').textContent = 'OFFLINE';
   $('connection').className = 'pill neutral';
+  if (state.processor?.port) state.processor.port.onmessage = null;
   if (state.processor) state.processor.disconnect();
   if (state.source) state.source.disconnect();
   if (state.silentGain) state.silentGain.disconnect();
   if (state.ctx) state.ctx.close();
   if (state.stream) state.stream.getTracks().forEach((track) => track.stop());
-  if (state.ws) state.ws.close();
+  if (state.ws) {
+    state.ws.onclose = null;
+    state.ws.close();
+  }
   state.processor = null;
+  state.processorMode = null;
   state.source = null;
   state.silentGain = null;
   state.ctx = null;
@@ -447,11 +539,12 @@ function stop() {
 
 function drawWave(samples) {
   const canvas = $('wave');
+  if (!canvas) return;
   const context = canvas.getContext('2d');
   const width = canvas.width;
   const height = canvas.height;
   context.clearRect(0, 0, width, height);
-  context.strokeStyle = '#67e8c5';
+  context.strokeStyle = '#0f8f83';
   context.lineWidth = 2;
   context.beginPath();
   const step = Math.max(1, Math.floor(samples.length / width));
@@ -533,6 +626,11 @@ async function enroll() {
   state.enrolling = false;
 
   const raw = mergeFloat32(state.enrollSamples);
+  if (!raw.length) {
+    $('enrollBtn').disabled = false;
+    $('enrollBtn').textContent = 'Record 6s enrollment';
+    throw new Error('No microphone samples were captured. Check microphone permission and try again.');
+  }
   const pcm = downsampleFloat(raw, state.ctx?.sampleRate || 48000, 16000);
   const blob = wavBlob(pcm, 16000);
   const form = new FormData();
@@ -556,8 +654,17 @@ async function enroll() {
 
 function registerPwa() {
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('/static/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/static/sw.js').catch((error) => console.warn('PWA registration failed:', error));
   }
+}
+
+function browserReadiness() {
+  const issues = [];
+  if (!window.isSecureContext && !['localhost', '127.0.0.1'].includes(location.hostname)) issues.push('HTTPS is required for microphone access');
+  if (!navigator.mediaDevices?.getUserMedia) issues.push('microphone capture API unavailable');
+  if (!(window.AudioContext || window.webkitAudioContext)) issues.push('Web Audio unavailable');
+  if (!window.WebSocket) issues.push('WebSocket unavailable');
+  if (issues.length) addEvent('ELEVATED', 'Browser compatibility warning', issues.join('; '));
 }
 
 function initConsole() {
@@ -567,16 +674,15 @@ function initConsole() {
       if (state.ws?.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify({ type: 'context', context: contextPayload() }));
     });
   });
-  $('profileId').addEventListener('change', () => {
-    if (state.ws?.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ type: 'config', sample_rate: 16000, profile_id: $('profileId').value || null, context: contextPayload() }));
-    }
+  $('profileId').addEventListener('change', () => sendConfiguration());
+  $('startBtn').onclick = () => start().catch((error) => {
+    stop();
+    addEvent('HIGH', 'Microphone error', error.message);
   });
-  $('startBtn').onclick = () => start().catch((error) => addEvent('HIGH', 'Microphone error', error.message));
   $('enrollBtn').onclick = () => enroll().catch((error) => addEvent('HIGH', 'Enrollment error', error.message));
   $('verifyBtn').onclick = async () => {
-    const detail = 'Independent device verification requested. Passkey/push provider integration is the next production step.';
-    addEvent('LOW', 'Independent verification initiated', detail);
+    const detail = 'Independent verification requested. Production passkey/device approval will be bound to the final HTTPS domain before launch.';
+    addEvent('LOW', 'Independent verification requested', detail);
     await persistOperator('VERIFY_DEVICE', 'INFO', detail);
   };
   $('pauseBtn').onclick = async () => {
@@ -624,6 +730,7 @@ function initConsole() {
     addEvent('LOW', 'Account updated', 'Your display name was saved.');
   });
 
+  browserReadiness();
   health();
   loadMe();
   loadProfiles();
