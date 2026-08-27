@@ -1,0 +1,106 @@
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.main import app
+
+
+def _login(client, monkeypatch, email="security-center@example.com", code=654321):
+    monkeypatch.setattr(main, "COOKIE_SECURE", False)
+    monkeypatch.setattr(main, "REGISTRATION_MODE", "public")
+    monkeypatch.setattr(main.secrets, "randbelow", lambda _: code)
+    monkeypatch.setattr(main, "send_otp_email", lambda address, otp: None)
+    assert client.post("/api/auth/request-otp", json={"email": email}).status_code == 200
+    assert client.post("/api/auth/verify-otp", json={"email": email, "code": f"{code:06d}"}).status_code == 200
+    csrf = client.cookies.get("vajranakh_csrf")
+    assert csrf
+    return {"X-CSRF-Token": csrf, "Content-Type": "application/json"}
+
+
+def test_security_center_policy_devices_sessions_api_credentials_and_integrations(monkeypatch):
+    with TestClient(app) as client:
+        headers = _login(client, monkeypatch)
+
+        overview = client.get("/api/security/overview")
+        assert overview.status_code == 200
+        assert overview.json()["active_sessions"] >= 1
+        assert overview.json()["passkeys"]["status"] == "production_domain_required"
+
+        sessions = client.get("/api/security/sessions")
+        assert sessions.status_code == 200
+        assert any(item["current"] for item in sessions.json()["items"])
+
+        policy = client.get("/api/policy")
+        assert policy.status_code == 200
+        assert policy.json()["policy"]["require_independent_verification"] is True
+
+        updated = client.put(
+            "/api/policy",
+            headers=headers,
+            json={
+                "high_value_threshold": 750000,
+                "require_independent_verification": True,
+                "block_on_critical": True,
+                "unknown_device_step_up": True,
+                "new_beneficiary_step_up": True,
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["policy"]["high_value_threshold"] == 750000
+
+        device = client.post(
+            "/api/security/devices/current",
+            headers=headers,
+            json={"label": "Test browser", "trusted": True},
+        )
+        assert device.status_code == 200
+        assert device.json()["device"]["trusted"] is True
+
+        issued = client.post(
+            "/api/api-credentials",
+            headers=headers,
+            json={"name": "CI integration", "scopes": ["analysis:read", "incidents:read"]},
+        )
+        assert issued.status_code == 200
+        credential = issued.json()["credential"]
+        assert credential["token"].startswith("vj_live_")
+        listed = client.get("/api/api-credentials").json()["items"]
+        assert any(item["id"] == credential["id"] and "token" not in item for item in listed)
+        assert client.delete(f"/api/api-credentials/{credential['id']}", headers=headers).status_code == 200
+
+        blocked_local = client.post(
+            "/api/integrations",
+            headers=headers,
+            json={"name": "Unsafe", "endpoint": "https://127.0.0.1/hook", "kind": "webhook"},
+        )
+        assert blocked_local.status_code == 400
+
+        integration = client.post(
+            "/api/integrations",
+            headers=headers,
+            json={"name": "SOC", "endpoint": "https://security.example.com/vajranakh", "kind": "soc"},
+        )
+        assert integration.status_code == 200
+        created = integration.json()["integration"]
+        assert created["signing_secret"]
+        listed_integrations = client.get("/api/integrations").json()["items"]
+        assert any(item["id"] == created["id"] and "signing_secret" not in item for item in listed_integrations)
+        assert client.delete(f"/api/integrations/{created['id']}", headers=headers).status_code == 200
+
+        exported = client.get("/api/account/export")
+        assert exported.status_code == 200
+        body = exported.json()
+        assert body["account"]["email"] == "security-center@example.com"
+        assert "raw" in body["note"].lower()
+
+        traceability = client.get("/api/model/traceability")
+        assert traceability.status_code == 200
+        assert traceability.json()["product"] == "VAJRANAKH"
+        assert "documented" in traceability.json()["disclosure"].lower()
+
+
+def test_security_center_mutations_require_csrf(monkeypatch):
+    with TestClient(app) as client:
+        _login(client, monkeypatch, "csrf-security@example.com", 333333)
+        assert client.put("/api/policy", json={}).status_code == 403
+        assert client.post("/api/api-credentials", json={"name": "bad", "scopes": ["analysis:read"]}).status_code == 403
+        assert client.post("/api/integrations", json={"name": "bad", "endpoint": "https://security.example.com/h", "kind": "webhook"}).status_code == 403
