@@ -33,7 +33,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Open `http://localhost:8000`.
 
-The default database is automatically created at `data/vajranakh.db`. If an older `data/nivra.db` exists and the new database does not, VAJRANAKH copies it forward automatically so existing history is preserved.
+The default database is automatically created at `data/vajranakh.db`.
 
 ## Docker run (PostgreSQL)
 
@@ -56,8 +56,6 @@ Expected model boundary:
 - 16 kHz sample rate
 - `[B]`, `[B,1]`, or `[B,2]` output
 - for 2 logits, index 1 is currently interpreted as spoof
-
-Legacy `NIVRA_ANTISPOOF_TORCHSCRIPT` and `VOXTRUST_ANTISPOOF_TORCHSCRIPT` environment variables remain accepted as compatibility fallbacks.
 
 Validate the exact checkpoint semantics and calibration before deployment.
 
