@@ -1,44 +1,70 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import time
 import uuid
-from pathlib import Path
+from contextlib import asynccontextmanager
 from typing import Optional
 
 import librosa
 import numpy as np
+import soundfile as sf
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from .audio import cosine_similarity, extract_features, speaker_embedding
+from .database import (
+    BASE,
+    close_call_session,
+    create_call_session,
+    database_ok,
+    delete_enrollment,
+    init_database,
+    list_enrollments,
+    list_incidents,
+    list_sessions,
+    load_enrollment,
+    migrate_legacy_enrollments,
+    save_analysis,
+    save_enrollment,
+    save_operator_event,
+    update_call_session,
+)
 from .model_adapter import AntiSpoofModel
 from .risk import Context, fuse_risk
 
-BASE = Path(__file__).resolve().parent.parent
 STATIC = BASE / "static"
-ENROLLMENTS = BASE / "data" / "enrollments"
-ENROLLMENTS.mkdir(parents=True, exist_ok=True)
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_ENROLLMENT_UPLOAD_BYTES", "10485760"))
 
-app = FastAPI(title="NIVRA Voice Trust Firewall MVP", version="0.2.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_database()
+    migrate_legacy_enrollments()
+    yield
+
+
+app = FastAPI(title="NIVRA Voice Trust Firewall", version="0.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 model = AntiSpoofModel()
 
 
+class OperatorEventIn(BaseModel):
+    session_id: Optional[str] = Field(default=None, max_length=40)
+    event_type: str = Field(min_length=1, max_length=40)
+    severity: str = Field(default="INFO", min_length=1, max_length=20)
+    detail: str = Field(default="", max_length=2000)
+
+
 def safe_profile_id(value: str) -> str:
-    keep = "".join(c for c in value if c.isalnum() or c in "-_" )[:64]
+    keep = "".join(c for c in value if c.isalnum() or c in "-_")[:64]
     if not keep:
         raise HTTPException(400, "Invalid profile id")
     return keep
-
-
-def load_enrollment(profile_id: str) -> Optional[np.ndarray]:
-    p = ENROLLMENTS / f"{safe_profile_id(profile_id)}.npy"
-    if p.exists():
-        return np.load(p)
-    return None
 
 
 def pcm16_to_float(data: bytes) -> np.ndarray:
@@ -60,13 +86,21 @@ def parse_context(payload: dict) -> Context:
     )
 
 
+def context_dict(context: Context) -> dict:
+    return {
+        "transaction_amount": context.transaction_amount,
+        "new_beneficiary": context.new_beneficiary,
+        "privileged_action": context.privileged_action,
+        "unknown_device": context.unknown_device,
+        "caller_known": context.caller_known,
+        "urgency_language": context.urgency_language,
+    }
+
+
 def analyze_window(y: np.ndarray, sr: int, profile_id: Optional[str], context: Context):
     if y.size < int(sr * 0.8):
         return None
-    if sr != 16000:
-        y16 = librosa.resample(y, orig_sr=sr, target_sr=16000)
-    else:
-        y16 = y
+    y16 = librosa.resample(y, orig_sr=sr, target_sr=16000) if sr != 16000 else y
     f = extract_features(y16, 16000)
     model_result = model.predict(y16)
 
@@ -80,19 +114,24 @@ def analyze_window(y: np.ndarray, sr: int, profile_id: Optional[str], context: C
             except ValueError:
                 spk_match = None
 
-    result = fuse_risk(
-        f,
-        context,
-        model_result.score,
-        spk_match,
-        model_result.mode,
-    )
+    result = fuse_risk(f, context, model_result.score, spk_match, model_result.mode)
     return {
         "timestamp": time.time(),
         "risk": result.to_dict(),
         "audio": f.to_dict(),
         "model_detail": model_result.detail,
     }
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "microphone=(self)"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/")
@@ -102,36 +141,63 @@ def index():
 
 @app.get("/api/health")
 def health():
+    db_ok = database_ok()
     return {
-        "status": "ok",
-        "product": "NIVRA",
+        "status": "ok" if db_ok else "degraded",
         "version": app.version,
+        "product": "NIVRA",
+        "database": "ok" if db_ok else "unavailable",
         "anti_spoof_model": "configured" if model.available else "not_configured",
         "security_principle": "high-risk actions require independent verification",
     }
 
 
-@app.post("/api/enroll")
-async def enroll(
-    audio: UploadFile = File(...),
-    profile_id: str = Form(...),
-):
+@app.get("/api/incidents")
+def incidents(limit: int = 50):
+    return {"items": list_incidents(max(1, min(limit, 200)))}
+
+
+@app.get("/api/sessions")
+def sessions(limit: int = 50):
+    return {"items": list_sessions(max(1, min(limit, 200)))}
+
+
+@app.get("/api/enrollments")
+def enrollments(limit: int = 100):
+    return {"items": list_enrollments(max(1, min(limit, 500)))}
+
+
+@app.delete("/api/enrollments/{profile_id}")
+def remove_enrollment(profile_id: str):
     profile_id = safe_profile_id(profile_id)
-    raw = await audio.read()
-    import io
-    import soundfile as sf
+    if not delete_enrollment(profile_id):
+        raise HTTPException(404, "Voice profile not found")
+    return {"ok": True, "profile_id": profile_id}
+
+
+@app.post("/api/events")
+def operator_event(payload: OperatorEventIn):
+    return {"ok": True, "event": save_operator_event(payload.session_id, payload.event_type, payload.severity, payload.detail)}
+
+
+@app.post("/api/enroll")
+async def enroll(audio: UploadFile = File(...), profile_id: str = Form(...)):
+    profile_id = safe_profile_id(profile_id)
+    raw = await audio.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Enrollment audio exceeds upload limit")
     try:
         y, sr = sf.read(io.BytesIO(raw), dtype="float32", always_2d=False)
         if np.ndim(y) > 1:
             y = np.mean(y, axis=1)
-    except Exception as e:
-        raise HTTPException(400, f"Could not decode WAV: {e}")
+    except Exception as exc:
+        raise HTTPException(400, f"Could not decode WAV: {exc}") from exc
     try:
         emb = speaker_embedding(y, int(sr))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    np.save(ENROLLMENTS / f"{profile_id}.npy", emb)
-    return {"ok": True, "profile_id": profile_id, "embedding_dim": int(emb.size)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    save_enrollment(profile_id, emb)
+    return {"ok": True, "profile_id": profile_id, "embedding_dim": int(emb.size), "storage": "database"}
 
 
 @app.websocket("/ws/analyze")
@@ -145,6 +211,7 @@ async def ws_analyze(ws: WebSocket):
     window_s = 3.0
     hop_s = 1.5
     next_at = int(window_s * sample_rate)
+    create_call_session(session_id, None, sample_rate)
 
     await ws.send_json({"type": "session", "session_id": session_id})
     try:
@@ -153,14 +220,14 @@ async def ws_analyze(ws: WebSocket):
             if msg.get("text") is not None:
                 data = json.loads(msg["text"])
                 if data.get("type") == "config":
-                    sample_rate = int(data.get("sample_rate", 16000))
-                    sample_rate = max(8000, min(sample_rate, 96000))
+                    sample_rate = max(8000, min(int(data.get("sample_rate", 16000)), 96000))
                     profile_id = data.get("profile_id") or None
                     if profile_id:
                         profile_id = safe_profile_id(profile_id)
                     context = parse_context(data.get("context", {}))
                     buffer = np.zeros(0, dtype=np.float32)
                     next_at = int(window_s * sample_rate)
+                    update_call_session(session_id, profile_id=profile_id, sample_rate=sample_rate)
                     await ws.send_json({"type": "configured", "sample_rate": sample_rate})
                 elif data.get("type") == "context":
                     context = parse_context(data.get("context", {}))
@@ -176,6 +243,7 @@ async def ws_analyze(ws: WebSocket):
                     if analysis:
                         analysis["type"] = "analysis"
                         analysis["session_id"] = session_id
+                        save_analysis(session_id, analysis["risk"], context_dict(context))
                         await ws.send_json(analysis)
                     next_at += int(hop_s * sample_rate)
 
@@ -184,9 +252,11 @@ async def ws_analyze(ws: WebSocket):
                     buffer = buffer[trim:]
                     next_at -= trim
     except WebSocketDisconnect:
-        return
-    except Exception as e:
+        pass
+    except Exception as exc:
         try:
-            await ws.send_json({"type": "error", "detail": str(e)})
+            await ws.send_json({"type": "error", "detail": str(exc)})
         except Exception:
             pass
+    finally:
+        close_call_session(session_id)
