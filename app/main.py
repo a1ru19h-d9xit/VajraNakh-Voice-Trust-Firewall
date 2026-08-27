@@ -1,56 +1,92 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import json
 import os
+import re
+import secrets
+import smtplib
+import ssl
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import timedelta
+from email.message import EmailMessage
 from typing import Optional
 
 import librosa
 import numpy as np
 import soundfile as sf
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from .audio import cosine_similarity, extract_features, speaker_embedding
 from .database import (
     BASE,
     close_call_session,
+    consume_otp,
+    count_recent_otp_requests,
+    create_auth_session,
     create_call_session,
+    create_otp_challenge,
     database_ok,
     delete_enrollment,
+    fail_otp_attempt,
+    get_or_create_user,
+    get_user_by_session,
     init_database,
+    latest_otp_challenge,
     list_enrollments,
     list_incidents,
     list_sessions,
     load_enrollment,
-    migrate_legacy_enrollments,
+    log_security_event,
+    purge_expired_auth_records,
+    revoke_auth_session,
     save_analysis,
     save_enrollment,
     save_operator_event,
     update_call_session,
+    utcnow,
 )
 from .model_adapter import AntiSpoofModel
 from .risk import Context, fuse_risk
 
 STATIC = BASE / "static"
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_ENROLLMENT_UPLOAD_BYTES", "10485760"))
+AUTH_COOKIE = "vajranakh_session"
+CSRF_COOKIE = "vajranakh_csrf"
+OTP_TTL_MINUTES = int(os.getenv("OTP_TTL_MINUTES", "10"))
+SESSION_TTL_HOURS = int(os.getenv("SESSION_TTL_HOURS", "12"))
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1").strip() != "0"
+AUTH_PEPPER = os.getenv("AUTH_PEPPER", "")
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "0").strip() == "1"
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_database()
-    migrate_legacy_enrollments()
+    purge_expired_auth_records()
     yield
 
 
-app = FastAPI(title="VAJRANAKH Voice Trust Firewall", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="VAJRANAKH Voice Trust Firewall", version="0.4.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 model = AntiSpoofModel()
+
+
+class OtpRequestIn(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+
+
+class OtpVerifyIn(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
 class OperatorEventIn(BaseModel):
@@ -60,11 +96,88 @@ class OperatorEventIn(BaseModel):
     detail: str = Field(default="", max_length=2000)
 
 
+def digest(value: str) -> str:
+    return hashlib.sha256((AUTH_PEPPER + value).encode("utf-8")).hexdigest()
+
+
+def request_ip(request: Request) -> str:
+    if TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
+
+
+def websocket_ip(ws: WebSocket) -> str:
+    if TRUST_PROXY_HEADERS:
+        forwarded = ws.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return ws.client.host if ws.client else "unknown"
+
+
+def normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if len(email) > 254 or not EMAIL_RE.match(email):
+        raise HTTPException(400, "Enter a valid email address")
+    return email
+
+
+def send_otp_email(email: str, code: str) -> None:
+    host = os.getenv("SMTP_HOST", "").strip()
+    port = int(os.getenv("SMTP_PORT", "587"))
+    username = os.getenv("SMTP_USERNAME", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    sender = os.getenv("OTP_FROM_EMAIL", "").strip()
+    use_tls = os.getenv("SMTP_STARTTLS", "1").strip() != "0"
+    if not host or not sender:
+        raise RuntimeError("OTP email delivery is not configured")
+
+    message = EmailMessage()
+    message["Subject"] = "Your VAJRANAKH verification code"
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(
+        f"Your VAJRANAKH sign-in code is {code}.\n\n"
+        f"It expires in {OTP_TTL_MINUTES} minutes. If you did not request this code, ignore this email."
+    )
+
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        smtp.ehlo()
+        if use_tls:
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+        if username:
+            smtp.login(username, password)
+        smtp.send_message(message)
+
+
 def safe_profile_id(value: str) -> str:
     keep = "".join(c for c in value if c.isalnum() or c in "-_")[:64]
     if not keep:
         raise HTTPException(400, "Invalid profile id")
     return keep
+
+
+def auth_from_token(token: Optional[str]) -> Optional[dict]:
+    if not token:
+        return None
+    return get_user_by_session(digest(token))
+
+
+def require_user(vajranakh_session: Optional[str] = Cookie(default=None)) -> dict:
+    user = auth_from_token(vajranakh_session)
+    if not user:
+        raise HTTPException(401, "Authentication required")
+    return user
+
+
+def require_csrf(
+    x_csrf_token: Optional[str] = Header(default=None),
+    vajranakh_csrf: Optional[str] = Cookie(default=None),
+) -> None:
+    if not x_csrf_token or not vajranakh_csrf or not hmac.compare_digest(x_csrf_token, vajranakh_csrf):
+        raise HTTPException(403, "CSRF validation failed")
 
 
 def pcm16_to_float(data: bytes) -> np.ndarray:
@@ -115,27 +228,41 @@ def analyze_window(y: np.ndarray, sr: int, profile_id: Optional[str], context: C
                 spk_match = None
 
     result = fuse_risk(f, context, model_result.score, spk_match, model_result.mode)
-    return {
-        "timestamp": time.time(),
-        "risk": result.to_dict(),
-        "audio": f.to_dict(),
-        "model_detail": model_result.detail,
-    }
+    return {"timestamp": time.time(), "risk": result.to_dict(), "audio": f.to_dict(), "model_detail": model_result.detail}
 
 
 @app.middleware("http")
-async def security_headers(request, call_next):
+async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Permissions-Policy"] = "microphone=(self)"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "microphone=(self), camera=(), geolocation=(), payment=(), usb=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     response.headers["Cache-Control"] = "no-store"
+    if COOKIE_SECURE:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
 @app.get("/")
-def index():
+def landing():
+    return FileResponse(STATIC / "landing.html")
+
+
+@app.get("/login")
+def login_page(vajranakh_session: Optional[str] = Cookie(default=None)):
+    if auth_from_token(vajranakh_session):
+        return RedirectResponse("/app", status_code=302)
+    return FileResponse(STATIC / "login.html")
+
+
+@app.get("/app")
+def console(vajranakh_session: Optional[str] = Cookie(default=None)):
+    if not auth_from_token(vajranakh_session):
+        return RedirectResponse("/login", status_code=302)
     return FileResponse(STATIC / "index.html")
 
 
@@ -148,27 +275,99 @@ def health():
         "product": "VAJRANAKH",
         "database": "ok" if db_ok else "unavailable",
         "anti_spoof_model": "configured" if model.available else "not_configured",
+        "auth": "otp",
         "security_principle": "high-risk actions require independent verification",
     }
 
 
+@app.post("/api/auth/request-otp")
+def request_otp(payload: OtpRequestIn, request: Request):
+    email = normalize_email(payload.email)
+    ip_hash = digest(request_ip(request))
+    ua_hash = digest(request.headers.get("user-agent", ""))
+    email_count, ip_count = count_recent_otp_requests(email, ip_hash)
+    if email_count >= 5 or ip_count >= 20:
+        log_security_event("OTP_REQUEST", "RATE_LIMITED", ip_hash, email)
+        raise HTTPException(429, "Too many code requests. Try again later.")
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    challenge_id = create_otp_challenge(email, digest(code), utcnow() + timedelta(minutes=OTP_TTL_MINUTES), ip_hash, ua_hash)
+    try:
+        send_otp_email(email, code)
+    except Exception as exc:
+        log_security_event("OTP_REQUEST", "DELIVERY_FAILED", ip_hash, str(exc)[:300])
+        raise HTTPException(503, "OTP delivery is not configured or temporarily unavailable") from exc
+
+    log_security_event("OTP_REQUEST", "SENT", ip_hash, email)
+    return {"ok": True, "challenge_id": challenge_id, "expires_in_seconds": OTP_TTL_MINUTES * 60}
+
+
+@app.post("/api/auth/verify-otp")
+def verify_otp(payload: OtpVerifyIn, request: Request, response: Response):
+    email = normalize_email(payload.email)
+    ip_hash = digest(request_ip(request))
+    ua_hash = digest(request.headers.get("user-agent", ""))
+    challenge = latest_otp_challenge(email)
+    if not challenge:
+        log_security_event("OTP_VERIFY", "NO_CHALLENGE", ip_hash, email)
+        raise HTTPException(401, "Invalid or expired code")
+    if challenge["expires_at"] <= utcnow() or challenge["attempts"] >= 5:
+        log_security_event("OTP_VERIFY", "EXPIRED_OR_LOCKED", ip_hash, email)
+        raise HTTPException(401, "Invalid or expired code")
+    if not hmac.compare_digest(challenge["code_hash"], digest(payload.code)):
+        fail_otp_attempt(challenge["id"])
+        log_security_event("OTP_VERIFY", "FAILED", ip_hash, email)
+        raise HTTPException(401, "Invalid or expired code")
+
+    consume_otp(challenge["id"])
+    user = get_or_create_user(email)
+    token = secrets.token_urlsafe(48)
+    csrf = secrets.token_urlsafe(32)
+    expires = utcnow() + timedelta(hours=SESSION_TTL_HOURS)
+    create_auth_session(user["id"], digest(token), expires, ip_hash, ua_hash)
+    response.set_cookie(AUTH_COOKIE, token, max_age=SESSION_TTL_HOURS * 3600, httponly=True, secure=COOKIE_SECURE, samesite="strict", path="/")
+    response.set_cookie(CSRF_COOKIE, csrf, max_age=SESSION_TTL_HOURS * 3600, httponly=False, secure=COOKIE_SECURE, samesite="strict", path="/")
+    log_security_event("OTP_VERIFY", "SUCCESS", ip_hash, email, user["id"])
+    return {"ok": True, "user": {"email": user["email"], "role": user["role"]}}
+
+
+@app.get("/api/auth/me")
+def me(user: dict = Depends(require_user)):
+    return {"user": {"email": user["email"], "role": user["role"], "expires_at": user["expires_at"]}}
+
+
+@app.post("/api/auth/logout")
+def logout(
+    response: Response,
+    request: Request,
+    _: None = Depends(require_csrf),
+    vajranakh_session: Optional[str] = Cookie(default=None),
+):
+    if vajranakh_session:
+        revoke_auth_session(digest(vajranakh_session))
+    response.delete_cookie(AUTH_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    log_security_event("LOGOUT", "SUCCESS", digest(request_ip(request)))
+    return {"ok": True}
+
+
 @app.get("/api/incidents")
-def incidents(limit: int = 50):
+def incidents(limit: int = 50, _: dict = Depends(require_user)):
     return {"items": list_incidents(max(1, min(limit, 200)))}
 
 
 @app.get("/api/sessions")
-def sessions(limit: int = 50):
+def sessions(limit: int = 50, _: dict = Depends(require_user)):
     return {"items": list_sessions(max(1, min(limit, 200)))}
 
 
 @app.get("/api/enrollments")
-def enrollments(limit: int = 100):
+def enrollments(limit: int = 100, _: dict = Depends(require_user)):
     return {"items": list_enrollments(max(1, min(limit, 500)))}
 
 
 @app.delete("/api/enrollments/{profile_id}")
-def remove_enrollment(profile_id: str):
+def remove_enrollment(profile_id: str, _: dict = Depends(require_user), __: None = Depends(require_csrf)):
     profile_id = safe_profile_id(profile_id)
     if not delete_enrollment(profile_id):
         raise HTTPException(404, "Voice profile not found")
@@ -176,12 +375,12 @@ def remove_enrollment(profile_id: str):
 
 
 @app.post("/api/events")
-def operator_event(payload: OperatorEventIn):
+def operator_event(payload: OperatorEventIn, _: dict = Depends(require_user), __: None = Depends(require_csrf)):
     return {"ok": True, "event": save_operator_event(payload.session_id, payload.event_type, payload.severity, payload.detail)}
 
 
 @app.post("/api/enroll")
-async def enroll(audio: UploadFile = File(...), profile_id: str = Form(...)):
+async def enroll(audio: UploadFile = File(...), profile_id: str = Form(...), _: dict = Depends(require_user), __: None = Depends(require_csrf)):
     profile_id = safe_profile_id(profile_id)
     raw = await audio.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
@@ -202,6 +401,12 @@ async def enroll(audio: UploadFile = File(...), profile_id: str = Form(...)):
 
 @app.websocket("/ws/analyze")
 async def ws_analyze(ws: WebSocket):
+    token = ws.cookies.get(AUTH_COOKIE)
+    user = auth_from_token(token)
+    if not user:
+        await ws.close(code=4401)
+        return
+
     await ws.accept()
     sample_rate = 16000
     profile_id: Optional[str] = None
