@@ -98,6 +98,7 @@ def fuse_risk(
         reasons.append("Insufficient clean speech for a confident audio decision")
 
     if learned_spoof is not None:
+        learned_spoof = float(np.clip(learned_spoof, 0.0, 1.0))
         audio_risk = 0.78 * learned_spoof + 0.22 * anomaly
         if learned_spoof >= 0.75:
             reasons.append("Anti-spoof model reports strong synthetic/manipulation evidence")
@@ -109,12 +110,15 @@ def fuse_risk(
             reasons.append("Experimental audio-forensics features are anomalous")
 
     identity_risk = 0.0
+    targeted_clone_signal = False
     if speaker_match is not None:
+        speaker_match = float(np.clip(speaker_match, -1.0, 1.0))
         identity_risk = float(np.clip((0.86 - speaker_match) / 0.30, 0.0, 1.0))
         if speaker_match < 0.62:
             reasons.append("Current speaker differs from the enrolled voice profile")
         elif speaker_match > 0.90 and learned_spoof is not None and learned_spoof > 0.72:
             reasons.append("High identity match plus high spoof evidence is consistent with targeted voice cloning")
+            targeted_clone_signal = learned_spoof >= 0.85 and ctx >= 0.50
 
     risk = 0.54 * audio_risk + 0.20 * identity_risk + 0.26 * ctx
 
@@ -126,6 +130,13 @@ def fuse_risk(
         risk = max(risk, 0.80)
         reasons.append("Voice concern coincides with high-risk transaction context")
 
+    # A strong spoof score that still matches the enrolled speaker can be more
+    # dangerous than a simple identity mismatch: it is compatible with a
+    # targeted clone of the trusted speaker. Escalate only when meaningful
+    # transaction/privilege context is also present.
+    if targeted_clone_signal:
+        risk = max(risk, 0.82)
+
     risk = float(np.clip(risk, 0.0, 1.0))
     score = int(round(risk * 100))
 
@@ -134,7 +145,7 @@ def fuse_risk(
         action = "BLOCK_OR_PAUSE_AND_REQUIRE_INDEPENDENT_VERIFICATION"
     elif score >= 60:
         classification = "HIGH"
-        action = "REQUIRE_STEP_UP_AUTHENTICATION"
+        action = "REQUIRE_STEP_UP_AUTHENTICATION_AND_INDEPENDENT_VERIFICATION"
     elif score >= 30:
         classification = "ELEVATED"
         action = "CONTINUE_WITH_ENHANCED_MONITORING"
@@ -145,7 +156,7 @@ def fuse_risk(
     if ctx >= 0.72 and score < 60:
         score = 60
         classification = "HIGH"
-        action = "REQUIRE_STEP_UP_AUTHENTICATION"
+        action = "REQUIRE_STEP_UP_AUTHENTICATION_AND_INDEPENDENT_VERIFICATION"
         reasons.append("High-impact action requires independent verification regardless of voice score")
 
     confidence = float(np.clip(features.quality_score * (0.95 if learned_spoof is not None else 0.58), 0.0, 1.0))
