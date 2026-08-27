@@ -20,6 +20,8 @@ def _speech_like(sr=16000, seconds=3):
 
 def test_health_auth_database_enrollment_and_streaming_policy_path(monkeypatch):
     monkeypatch.setattr(main, "COOKIE_SECURE", False)
+    monkeypatch.setattr(main, "AUTH_ALLOWED_EMAILS", {"security-test@example.com"})
+    monkeypatch.setattr(main, "AUTH_ALLOWED_DOMAINS", set())
     monkeypatch.setattr(main.secrets, "randbelow", lambda _: 123456)
     monkeypatch.setattr(main, "send_otp_email", lambda email, code: None)
 
@@ -27,17 +29,31 @@ def test_health_auth_database_enrollment_and_streaming_policy_path(monkeypatch):
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
-        assert health.json()["database"] == "ok"
         assert health.json()["product"] == "VAJRANAKH"
-        assert health.json()["auth"] == "otp"
+        assert health.json()["version"] == "0.5.0"
+        assert "database" not in health.json()
 
         assert client.get("/api/incidents").status_code == 401
+        assert client.get("/api/security/status").status_code == 401
+
+        denied = client.post("/api/auth/request-otp", json={"email": "unknown@example.com"})
+        assert denied.status_code == 200
+        denied_verify = client.post("/api/auth/verify-otp", json={"email": "unknown@example.com", "code": "123456"})
+        assert denied_verify.status_code == 401
+
         email = "security-test@example.com"
         requested = client.post("/api/auth/request-otp", json={"email": email})
         assert requested.status_code == 200
         verified = client.post("/api/auth/verify-otp", json={"email": email, "code": "123456"})
         assert verified.status_code == 200
         assert client.get("/api/auth/me").status_code == 200
+
+        security = client.get("/api/security/status")
+        assert security.status_code == 200
+        assert security.json()["database"] == "ok"
+        assert security.json()["auth"] == "otp"
+        assert security.json()["auth_policy"] == "allowlist"
+
         csrf = client.cookies.get("vajranakh_csrf")
         headers = {"X-CSRF-Token": csrf}
 
@@ -46,6 +62,13 @@ def test_health_auth_database_enrollment_and_streaming_policy_path(monkeypatch):
         wav = io.BytesIO()
         sf.write(wav, y, sr, format="WAV")
         profile_id = "pytest_exec"
+
+        no_csrf = client.post(
+            "/api/enroll",
+            files={"audio": ("enroll.wav", wav.getvalue(), "audio/wav")},
+            data={"profile_id": profile_id},
+        )
+        assert no_csrf.status_code == 403
 
         enrolled = client.post(
             "/api/enroll",
@@ -77,10 +100,17 @@ def test_health_auth_database_enrollment_and_streaming_policy_path(monkeypatch):
 
         incidents = client.get("/api/incidents").json()["items"]
         assert any(x["session_id"] == session["session_id"] for x in incidents)
-        event = client.post("/api/events", headers=headers, json={"session_id": session["session_id"], "event_type":"PAUSE_ACTION", "severity":"CRITICAL", "detail":"test"})
+
+        event = client.post(
+            "/api/events",
+            headers=headers,
+            json={"session_id": session["session_id"], "event_type":"PAUSE_ACTION", "severity":"CRITICAL", "detail":"test"},
+        )
         assert event.status_code == 200
+
         deleted = client.delete(f"/api/enrollments/{profile_id}", headers=headers)
         assert deleted.status_code == 200
+
         logout = client.post("/api/auth/logout", headers=headers)
         assert logout.status_code == 200
         assert client.get("/api/auth/me").status_code == 401
