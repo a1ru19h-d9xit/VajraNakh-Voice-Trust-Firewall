@@ -34,16 +34,18 @@ from .database import (
     create_auth_session,
     create_call_session,
     create_otp_challenge,
+    create_voice_profile,
     database_ok,
-    delete_enrollment,
+    delete_voice_profile,
     fail_otp_attempt,
     get_or_create_user,
     get_user_by_session,
+    get_voice_profile,
     init_database,
     latest_otp_challenge,
-    list_enrollments,
     list_incidents,
     list_sessions,
+    list_voice_profiles,
     load_enrollment,
     log_security_event,
     purge_expired_auth_records,
@@ -52,6 +54,7 @@ from .database import (
     save_enrollment,
     save_operator_event,
     update_call_session,
+    update_user_profile,
     utcnow,
 )
 from .model_adapter import AntiSpoofModel
@@ -69,21 +72,10 @@ TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "0").strip() == "1"
 BIND_SESSION_IP = os.getenv("BIND_SESSION_IP", "0").strip() == "1"
 PUBLIC_ORIGIN = os.getenv("PUBLIC_ORIGIN", "").strip().rstrip("/")
 EXPOSE_API_DOCS = os.getenv("EXPOSE_API_DOCS", "0").strip() == "1"
-AUTH_ALLOWED_EMAILS = {
-    value.strip().lower()
-    for value in os.getenv("AUTH_ALLOWED_EMAILS", "").split(",")
-    if value.strip()
-}
-AUTH_ALLOWED_DOMAINS = {
-    value.strip().lower().lstrip("@")
-    for value in os.getenv("AUTH_ALLOWED_DOMAINS", "").split(",")
-    if value.strip()
-}
-ALLOWED_HOSTS = [
-    value.strip()
-    for value in os.getenv("ALLOWED_HOSTS", "").split(",")
-    if value.strip()
-]
+REGISTRATION_MODE = os.getenv("REGISTRATION_MODE", "public").strip().lower()
+AUTH_ALLOWED_EMAILS = {v.strip().lower() for v in os.getenv("AUTH_ALLOWED_EMAILS", "").split(",") if v.strip()}
+AUTH_ALLOWED_DOMAINS = {v.strip().lower().lstrip("@") for v in os.getenv("AUTH_ALLOWED_DOMAINS", "").split(",") if v.strip()}
+ALLOWED_HOSTS = [v.strip() for v in os.getenv("ALLOWED_HOSTS", "").split(",") if v.strip()]
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -96,7 +88,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="VAJRANAKH Voice Trust Firewall",
-    version="0.5.0",
+    version="0.6.0",
     lifespan=lifespan,
     docs_url="/docs" if EXPOSE_API_DOCS else None,
     redoc_url=None,
@@ -117,6 +109,14 @@ class OtpVerifyIn(BaseModel):
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
+class ProfileCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class AccountProfileIn(BaseModel):
+    display_name: Optional[str] = Field(default=None, max_length=100)
+
+
 class OperatorEventIn(BaseModel):
     session_id: Optional[str] = Field(default=None, max_length=40)
     event_type: str = Field(min_length=1, max_length=40)
@@ -132,26 +132,24 @@ def smtp_config_ready() -> bool:
     return bool(os.getenv("SMTP_HOST", "").strip() and os.getenv("OTP_FROM_EMAIL", "").strip())
 
 
-def access_policy_ready() -> bool:
-    return bool(AUTH_ALLOWED_EMAILS or AUTH_ALLOWED_DOMAINS)
+def registration_allows(email: str) -> bool:
+    if REGISTRATION_MODE == "public":
+        return True
+    if REGISTRATION_MODE == "closed":
+        return False
+    if REGISTRATION_MODE == "allowlist":
+        return email in AUTH_ALLOWED_EMAILS or email.rsplit("@", 1)[-1] in AUTH_ALLOWED_DOMAINS
+    return False
 
 
 def security_config_ready() -> bool:
-    return (
-        len(AUTH_PEPPER) >= 32
-        and bool(PUBLIC_ORIGIN)
-        and smtp_config_ready()
-        and access_policy_ready()
-    )
-
-
-def email_authorized(email: str) -> bool:
-    if not access_policy_ready():
-        return not COOKIE_SECURE
-    if email in AUTH_ALLOWED_EMAILS:
-        return True
-    domain = email.rsplit("@", 1)[-1]
-    return domain in AUTH_ALLOWED_DOMAINS
+    if len(AUTH_PEPPER) < 32 or not PUBLIC_ORIGIN or not smtp_config_ready():
+        return False
+    if REGISTRATION_MODE not in {"public", "allowlist", "closed"}:
+        return False
+    if REGISTRATION_MODE == "allowlist" and not (AUTH_ALLOWED_EMAILS or AUTH_ALLOWED_DOMAINS):
+        return False
+    return True
 
 
 def request_ip(request: Request) -> str:
@@ -195,7 +193,6 @@ def send_otp_email(email: str, code: str) -> None:
         f"Your VAJRANAKH sign-in code is {code}.\n\n"
         f"It expires in {OTP_TTL_MINUTES} minutes. If you did not request this code, ignore this email."
     )
-
     with smtplib.SMTP(host, port, timeout=10) as smtp:
         smtp.ehlo()
         if use_tls:
@@ -206,11 +203,13 @@ def send_otp_email(email: str, code: str) -> None:
         smtp.send_message(message)
 
 
-def safe_profile_id(value: str) -> str:
-    keep = "".join(c for c in value if c.isalnum() or c in "-_")[:64]
-    if not keep:
-        raise HTTPException(400, "Invalid profile id")
-    return keep
+def safe_uuid(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid profile id") from exc
 
 
 def auth_for_request(request: Request, token: Optional[str]) -> Optional[dict]:
@@ -228,10 +227,7 @@ def require_user(request: Request, vajranakh_session: Optional[str] = Cookie(def
     return user
 
 
-def require_csrf(
-    x_csrf_token: Optional[str] = Header(default=None),
-    vajranakh_csrf: Optional[str] = Cookie(default=None),
-) -> None:
+def require_csrf(x_csrf_token: Optional[str] = Header(default=None), vajranakh_csrf: Optional[str] = Cookie(default=None)) -> None:
     if not x_csrf_token or not vajranakh_csrf or not hmac.compare_digest(x_csrf_token, vajranakh_csrf):
         raise HTTPException(403, "CSRF validation failed")
 
@@ -266,7 +262,7 @@ def context_dict(context: Context) -> dict:
     }
 
 
-def analyze_window(y: np.ndarray, sr: int, profile_id: Optional[str], context: Context):
+def analyze_window(y: np.ndarray, sr: int, user_id: str, profile_id: Optional[str], context: Context):
     if y.size < int(sr * 0.8):
         return None
     y16 = librosa.resample(y, orig_sr=sr, target_sr=16000) if sr != 16000 else y
@@ -275,7 +271,7 @@ def analyze_window(y: np.ndarray, sr: int, profile_id: Optional[str], context: C
 
     spk_match = None
     if profile_id:
-        enrolled = load_enrollment(profile_id)
+        enrolled = load_enrollment(user_id, profile_id)
         if enrolled is not None:
             try:
                 spk_match = cosine_similarity(enrolled, speaker_embedding(y16, 16000))
@@ -309,7 +305,7 @@ async def launch_security(request: Request, call_next):
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
         "connect-src 'self' ws: wss:; media-src 'self' blob:; object-src 'none'; "
-        "base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        "base-uri 'self'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'"
     )
     response.headers["Cache-Control"] = "no-store"
     if request.url.path.startswith(("/api", "/app", "/login")):
@@ -340,11 +336,7 @@ def console(request: Request, vajranakh_session: Optional[str] = Cookie(default=
 
 @app.get("/api/health")
 def health():
-    return {
-        "status": "ok" if database_ok() else "degraded",
-        "product": "VAJRANAKH",
-        "version": app.version,
-    }
+    return {"status": "ok" if database_ok() else "degraded", "product": "VAJRANAKH", "version": app.version}
 
 
 @app.get("/api/security/status")
@@ -352,8 +344,8 @@ def security_status(_: dict = Depends(require_user)):
     return {
         "database": "ok" if database_ok() else "unavailable",
         "anti_spoof_model": "configured" if model.available else "not_configured",
-        "auth": "otp",
-        "auth_policy": "allowlist",
+        "auth": "email_otp",
+        "registration_mode": REGISTRATION_MODE,
         "production_auth_ready": security_config_ready(),
         "api_docs": "enabled" if EXPOSE_API_DOCS else "disabled",
         "security_principle": "high-risk actions require independent verification",
@@ -374,8 +366,8 @@ def request_otp(payload: OtpRequestIn, request: Request):
         log_security_event("OTP_REQUEST", "RATE_LIMITED", ip_hash, email)
         raise HTTPException(429, "Too many code requests. Try again later.")
 
-    if not email_authorized(email):
-        log_security_event("OTP_REQUEST", "DENIED", ip_hash, "unauthorized address")
+    if not registration_allows(email):
+        log_security_event("OTP_REQUEST", "DENIED", ip_hash, "registration policy")
         return {"ok": True, "expires_in_seconds": OTP_TTL_MINUTES * 60}
 
     code = f"{secrets.randbelow(1_000_000):06d}"
@@ -383,21 +375,11 @@ def request_otp(payload: OtpRequestIn, request: Request):
         send_otp_email(email, code)
     except Exception as exc:
         log_security_event("OTP_REQUEST", "DELIVERY_FAILED", ip_hash, str(exc)[:300])
-        raise HTTPException(503, "OTP delivery is not configured or temporarily unavailable") from exc
+        raise HTTPException(503, "OTP delivery is temporarily unavailable") from exc
 
-    challenge_id = create_otp_challenge(
-        email,
-        digest(code),
-        utcnow() + timedelta(minutes=OTP_TTL_MINUTES),
-        ip_hash,
-        ua_hash,
-    )
+    create_otp_challenge(email, digest(code), utcnow() + timedelta(minutes=OTP_TTL_MINUTES), ip_hash, ua_hash)
     log_security_event("OTP_REQUEST", "SENT", ip_hash, email)
-    return {
-        "ok": True,
-        "challenge_id": challenge_id,
-        "expires_in_seconds": OTP_TTL_MINUTES * 60,
-    }
+    return {"ok": True, "expires_in_seconds": OTP_TTL_MINUTES * 60}
 
 
 @app.post("/api/auth/verify-otp")
@@ -410,7 +392,7 @@ def verify_otp(payload: OtpVerifyIn, request: Request, response: Response):
     ua_hash = digest(request.headers.get("user-agent", ""))
     challenge = latest_otp_challenge(email)
 
-    if not challenge:
+    if not challenge or not registration_allows(email):
         log_security_event("OTP_VERIFY", "NO_CHALLENGE", ip_hash, email)
         raise HTTPException(401, "Invalid or expired code")
     if challenge["ip_hash"] != ip_hash or challenge["ua_hash"] != ua_hash:
@@ -431,46 +413,24 @@ def verify_otp(payload: OtpVerifyIn, request: Request, response: Response):
     expires = utcnow() + timedelta(hours=SESSION_TTL_HOURS)
     create_auth_session(user["id"], digest(token), expires, ip_hash, ua_hash)
 
-    response.set_cookie(
-        AUTH_COOKIE,
-        token,
-        max_age=SESSION_TTL_HOURS * 3600,
-        httponly=True,
-        secure=COOKIE_SECURE,
-        samesite="strict",
-        path="/",
-    )
-    response.set_cookie(
-        CSRF_COOKIE,
-        csrf,
-        max_age=SESSION_TTL_HOURS * 3600,
-        httponly=False,
-        secure=COOKIE_SECURE,
-        samesite="strict",
-        path="/",
-    )
+    response.set_cookie(AUTH_COOKIE, token, max_age=SESSION_TTL_HOURS * 3600, httponly=True, secure=COOKIE_SECURE, samesite="strict", path="/")
+    response.set_cookie(CSRF_COOKIE, csrf, max_age=SESSION_TTL_HOURS * 3600, httponly=False, secure=COOKIE_SECURE, samesite="strict", path="/")
     log_security_event("OTP_VERIFY", "SUCCESS", ip_hash, email, user["id"])
-    return {"ok": True, "user": {"email": user["email"], "role": user["role"]}}
+    return {"ok": True, "user": {"email": user["email"], "display_name": user.get("display_name"), "role": user["role"]}}
 
 
 @app.get("/api/auth/me")
 def me(user: dict = Depends(require_user)):
-    return {
-        "user": {
-            "email": user["email"],
-            "role": user["role"],
-            "expires_at": user["expires_at"],
-        }
-    }
+    return {"user": {"email": user["email"], "display_name": user.get("display_name"), "role": user["role"], "expires_at": user["expires_at"]}}
+
+
+@app.patch("/api/account")
+def account_profile(payload: AccountProfileIn, user: dict = Depends(require_user), _: None = Depends(require_csrf)):
+    return {"user": update_user_profile(user["user_id"], payload.display_name)}
 
 
 @app.post("/api/auth/logout")
-def logout(
-    response: Response,
-    request: Request,
-    _: None = Depends(require_csrf),
-    vajranakh_session: Optional[str] = Cookie(default=None),
-):
+def logout(response: Response, request: Request, _: None = Depends(require_csrf), vajranakh_session: Optional[str] = Cookie(default=None)):
     if vajranakh_session:
         revoke_auth_session(digest(vajranakh_session))
     response.delete_cookie(AUTH_COOKIE, path="/")
@@ -479,81 +439,72 @@ def logout(
     return {"ok": True}
 
 
+@app.get("/api/profiles")
+def profiles(limit: int = 100, user: dict = Depends(require_user)):
+    return {"items": list_voice_profiles(user["user_id"], max(1, min(limit, 200)))}
+
+
+@app.post("/api/profiles")
+def create_profile(payload: ProfileCreateIn, user: dict = Depends(require_user), _: None = Depends(require_csrf)):
+    try:
+        profile = create_voice_profile(user["user_id"], payload.name)
+    except ValueError as exc:
+        raise HTTPException(409 if "already exists" in str(exc) else 400, str(exc)) from exc
+    return {"profile": profile}
+
+
+@app.delete("/api/profiles/{profile_id}")
+def remove_profile(profile_id: str, user: dict = Depends(require_user), _: None = Depends(require_csrf)):
+    profile_id = safe_uuid(profile_id)
+    if not delete_voice_profile(user["user_id"], profile_id):
+        raise HTTPException(404, "Voice profile not found")
+    return {"ok": True}
+
+
 @app.get("/api/incidents")
-def incidents(limit: int = 50, _: dict = Depends(require_user)):
-    return {"items": list_incidents(max(1, min(limit, 200)))}
+def incidents(limit: int = 50, user: dict = Depends(require_user)):
+    return {"items": list_incidents(user["user_id"], max(1, min(limit, 200)))}
 
 
 @app.get("/api/sessions")
-def sessions(limit: int = 50, _: dict = Depends(require_user)):
-    return {"items": list_sessions(max(1, min(limit, 200)))}
-
-
-@app.get("/api/enrollments")
-def enrollments(limit: int = 100, _: dict = Depends(require_user)):
-    return {"items": list_enrollments(max(1, min(limit, 500)))}
-
-
-@app.delete("/api/enrollments/{profile_id}")
-def remove_enrollment(
-    profile_id: str,
-    _: dict = Depends(require_user),
-    __: None = Depends(require_csrf),
-):
-    profile_id = safe_profile_id(profile_id)
-    if not delete_enrollment(profile_id):
-        raise HTTPException(404, "Voice profile not found")
-    return {"ok": True, "profile_id": profile_id}
+def sessions(limit: int = 50, user: dict = Depends(require_user)):
+    return {"items": list_sessions(user["user_id"], max(1, min(limit, 200)))}
 
 
 @app.post("/api/events")
-def operator_event(
-    payload: OperatorEventIn,
-    _: dict = Depends(require_user),
-    __: None = Depends(require_csrf),
-):
-    return {
-        "ok": True,
-        "event": save_operator_event(
-            payload.session_id,
-            payload.event_type,
-            payload.severity,
-            payload.detail,
-        ),
-    }
+def operator_event(payload: OperatorEventIn, user: dict = Depends(require_user), _: None = Depends(require_csrf)):
+    try:
+        event = save_operator_event(user["user_id"], payload.session_id, payload.event_type, payload.severity, payload.detail)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"ok": True, "event": event}
 
 
-@app.post("/api/enroll")
-async def enroll(
-    audio: UploadFile = File(...),
-    profile_id: str = Form(...),
-    _: dict = Depends(require_user),
-    __: None = Depends(require_csrf),
-):
-    profile_id = safe_profile_id(profile_id)
+@app.post("/api/profiles/{profile_id}/enroll")
+async def enroll(profile_id: str, audio: UploadFile = File(...), user: dict = Depends(require_user), _: None = Depends(require_csrf)):
+    profile_id = safe_uuid(profile_id)
+    if not get_voice_profile(user["user_id"], profile_id):
+        raise HTTPException(404, "Voice profile not found")
+
     raw = await audio.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Enrollment audio exceeds upload limit")
-
     try:
         y, sr = sf.read(io.BytesIO(raw), dtype="float32", always_2d=False)
         if np.ndim(y) > 1:
             y = np.mean(y, axis=1)
     except Exception as exc:
-        raise HTTPException(400, f"Could not decode WAV: {exc}") from exc
-
+        raise HTTPException(400, "Could not decode enrollment audio") from exc
     try:
         emb = speaker_embedding(y, int(sr))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-    save_enrollment(profile_id, emb)
-    return {
-        "ok": True,
-        "profile_id": profile_id,
-        "embedding_dim": int(emb.size),
-        "storage": "database",
-    }
+    try:
+        save_enrollment(user["user_id"], profile_id, emb)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"ok": True, "profile_id": profile_id, "embedding_dim": int(emb.size), "storage": "database"}
 
 
 @app.websocket("/ws/analyze")
@@ -570,6 +521,7 @@ async def ws_analyze(ws: WebSocket):
         await ws.close(code=4401)
         return
 
+    user_id = user["user_id"]
     await ws.accept()
     sample_rate = 16000
     profile_id: Optional[str] = None
@@ -578,7 +530,7 @@ async def ws_analyze(ws: WebSocket):
     buffer = np.zeros(0, dtype=np.float32)
     window_s, hop_s = 3.0, 1.5
     next_at = int(window_s * sample_rate)
-    create_call_session(session_id, None, sample_rate)
+    create_call_session(session_id, user_id, None, sample_rate)
     await ws.send_json({"type": "session", "session_id": session_id})
 
     try:
@@ -588,18 +540,16 @@ async def ws_analyze(ws: WebSocket):
                 data = json.loads(msg["text"])
                 if data.get("type") == "config":
                     sample_rate = max(8000, min(int(data.get("sample_rate", 16000)), 96000))
-                    profile_id = data.get("profile_id") or None
-                    if profile_id:
-                        profile_id = safe_profile_id(profile_id)
+                    requested_profile = safe_uuid(data.get("profile_id"))
+                    if requested_profile and not get_voice_profile(user_id, requested_profile):
+                        await ws.send_json({"type": "error", "detail": "Voice profile not found"})
+                        requested_profile = None
+                    profile_id = requested_profile
                     context = parse_context(data.get("context", {}))
                     buffer = np.zeros(0, dtype=np.float32)
                     next_at = int(window_s * sample_rate)
-                    update_call_session(
-                        session_id,
-                        profile_id=profile_id,
-                        sample_rate=sample_rate,
-                    )
-                    await ws.send_json({"type": "configured", "sample_rate": sample_rate})
+                    update_call_session(session_id, user_id, profile_id=profile_id, sample_rate=sample_rate)
+                    await ws.send_json({"type": "configured", "sample_rate": sample_rate, "profile_id": profile_id})
                 elif data.get("type") == "context":
                     context = parse_context(data.get("context", {}))
             elif msg.get("bytes") is not None:
@@ -609,20 +559,11 @@ async def ws_analyze(ws: WebSocket):
                 buffer = np.concatenate([buffer, chunk])
                 while buffer.size >= next_at:
                     start = max(0, next_at - int(window_s * sample_rate))
-                    analysis = analyze_window(
-                        buffer[start:next_at],
-                        sample_rate,
-                        profile_id,
-                        context,
-                    )
+                    analysis = analyze_window(buffer[start:next_at], sample_rate, user_id, profile_id, context)
                     if analysis:
                         analysis["type"] = "analysis"
                         analysis["session_id"] = session_id
-                        save_analysis(
-                            session_id,
-                            analysis["risk"],
-                            context_dict(context),
-                        )
+                        save_analysis(session_id, user_id, analysis["risk"], context_dict(context))
                         await ws.send_json(analysis)
                     next_at += int(hop_s * sample_rate)
 
@@ -632,10 +573,10 @@ async def ws_analyze(ws: WebSocket):
                     next_at -= trim
     except WebSocketDisconnect:
         pass
-    except Exception as exc:
+    except Exception:
         try:
-            await ws.send_json({"type": "error", "detail": str(exc)})
+            await ws.send_json({"type": "error", "detail": "Live analysis encountered an error"})
         except Exception:
             pass
     finally:
-        close_call_session(session_id)
+        close_call_session(session_id, user_id)
