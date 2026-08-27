@@ -7,7 +7,6 @@ import json
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
 APP = "http://127.0.0.1:8000"
@@ -33,8 +32,7 @@ def request(path: str, *, method: str = "GET", data: dict | None = None, csrf: b
     req = urllib.request.Request(APP + path, data=body, headers=headers, method=method)
     with opener.open(req, timeout=10) as response:
         payload = response.read()
-        content_type = response.headers.get_content_type()
-        return response.status, json.loads(payload) if payload and content_type == "application/json" else payload.decode("utf-8", "replace")
+        return response.status, json.loads(payload) if payload and response.headers.get_content_type() == "application/json" else payload.decode("utf-8", "replace")
 
 
 def wait_for_health() -> None:
@@ -50,21 +48,17 @@ def wait_for_health() -> None:
     raise RuntimeError(f"VAJRANAKH health check did not become ready: {last}")
 
 
-def mailpit_get(path: str) -> tuple[int, str]:
-    """Fetch from the fixed local Mailpit host without accepting arbitrary URL schemes."""
-    conn = http.client.HTTPConnection(MAIL_HOST, MAIL_PORT, timeout=5)
-    try:
-        conn.request("GET", path)
-        response = conn.getresponse()
-        return response.status, response.read().decode("utf-8", "replace")
-    finally:
-        conn.close()
-
-
 def latest_otp() -> str:
     last = ""
     for _ in range(30):
-        status, text = mailpit_get("/view/latest.txt")
+        conn = http.client.HTTPConnection(MAIL_HOST, MAIL_PORT, timeout=5)
+        try:
+            conn.request("GET", "/view/latest.txt")
+            response = conn.getresponse()
+            status = response.status
+            text = response.read().decode("utf-8", "replace")
+        finally:
+            conn.close()
         if status == 200:
             last = text
             match = re.search(r"\b(\d{6})\b", text)
@@ -82,7 +76,8 @@ def main() -> int:
     status, landing = request("/")
     assert status == 200 and "VAJRANAKH" in landing
     status, login = request("/login")
-    assert status == 200 and "create your account" in login.lower()
+    login_copy = login.lower()
+    assert status == 200 and "sign in" in login_copy and "account" in login_copy and "verification" in login_copy
 
     status, requested = request("/api/auth/request-otp", method="POST", data={"email": EMAIL})
     assert status == 200 and requested["ok"] is True
@@ -102,6 +97,9 @@ def main() -> int:
 
     status, profiles = request("/api/profiles")
     assert status == 200 and len(profiles["items"]) == 1
+
+    status, policy = request("/api/policy")
+    assert status == 200 and policy["policy"]["require_independent_verification"] is True
 
     status, logout = request("/api/auth/logout", method="POST", data={}, csrf=True)
     assert status == 200 and logout["ok"] is True
