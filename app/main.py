@@ -22,7 +22,7 @@ STATIC = BASE / "static"
 ENROLLMENTS = BASE / "data" / "enrollments"
 ENROLLMENTS.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="VoxTrust Voice Firewall MVP", version="0.2.0")
+app = FastAPI(title="NIVRA Voice Trust Firewall MVP", version="0.2.0")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 model = AntiSpoofModel()
 
@@ -104,6 +104,7 @@ def index():
 def health():
     return {
         "status": "ok",
+        "product": "NIVRA",
         "version": app.version,
         "anti_spoof_model": "configured" if model.available else "not_configured",
         "security_principle": "high-risk actions require independent verification",
@@ -139,7 +140,7 @@ async def ws_analyze(ws: WebSocket):
     sample_rate = 16000
     profile_id: Optional[str] = None
     context = Context()
-    session_id = f"vt_{uuid.uuid4().hex[:10]}"
+    session_id = f"nv_{uuid.uuid4().hex[:10]}"
     buffer = np.zeros(0, dtype=np.float32)
     window_s = 3.0
     hop_s = 1.5
@@ -178,7 +179,6 @@ async def ws_analyze(ws: WebSocket):
                         await ws.send_json(analysis)
                     next_at += int(hop_s * sample_rate)
 
-                # Bound memory to ~15 seconds while maintaining index consistency.
                 if buffer.size > int(sample_rate * 20):
                     trim = int(sample_rate * 10)
                     buffer = buffer[trim:]
