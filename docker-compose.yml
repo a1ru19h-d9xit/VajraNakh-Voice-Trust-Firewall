@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: vajranakh
       POSTGRES_USER: vajranakh
-      POSTGRES_PASSWORD: vajranakh
+      POSTGRES_PASSWORD: vajranakh-local-only
     volumes:
       - vajranakh_postgres:/var/lib/postgresql/data
     healthcheck:
@@ -12,17 +12,59 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks: [vajranakh]
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks: [vajranakh]
 
   app:
     build: .
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     environment:
-      DATABASE_URL: postgresql+psycopg://vajranakh:vajranakh@db:5432/vajranakh
-      MAX_ENROLLMENT_UPLOAD_BYTES: 10485760
+      DATABASE_URL: postgresql+psycopg://vajranakh:vajranakh-local-only@db:5432/vajranakh
+      AUTH_PEPPER: local-preview-only-auth-pepper-change-before-production-2026
+      COOKIE_SECURE: "0"
+      TRUST_PROXY_HEADERS: "0"
+      BIND_SESSION_IP: "0"
+      REGISTRATION_MODE: public
+      PUBLIC_ORIGIN: http://localhost:8000
+      ALLOWED_HOSTS: localhost,127.0.0.1,app
+      EXPOSE_API_DOCS: "0"
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USERNAME: ""
+      SMTP_PASSWORD: ""
+      SMTP_STARTTLS: "0"
+      OTP_FROM_EMAIL: security@vajranakh.local
+      OTP_TTL_MINUTES: "10"
+      SESSION_TTL_HOURS: "12"
+      MAX_ENROLLMENT_UPLOAD_BYTES: "10485760"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy
+      mailpit:
+        condition: service_started
+    networks: [vajranakh]
+
+  adminer:
+    image: adminer:4
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [vajranakh]
+
+networks:
+  vajranakh:
+    driver: bridge
 
 volumes:
   vajranakh_postgres:
