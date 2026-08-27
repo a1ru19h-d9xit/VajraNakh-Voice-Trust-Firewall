@@ -1,6 +1,8 @@
-# NIVRA — Voice Trust Firewall
+# VAJRANAKH — Voice Trust Firewall
 
-NIVRA is a runnable real-time **Zero-Trust Voice Security** MVP. It streams microphone audio, evaluates forensic audio signals, optionally compares the speaker to an enrolled voice profile, fuses those signals with transaction context, persists sessions/incidents, and converts risk into a security action.
+VAJRANAKH is a runnable real-time **Zero-Trust Voice Security** MVP. It streams microphone audio, evaluates forensic audio signals, optionally compares the speaker to an enrolled voice profile, fuses those signals with transaction context, persists sessions/incidents, and converts risk into a security action.
+
+**Tagline:** Trust the identity. Defeat the imitation.
 
 ## Current capabilities
 
@@ -18,7 +20,7 @@ NIVRA is a runnable real-time **Zero-Trust Voice Security** MVP. It streams micr
 
 ## Important limitation
 
-Without a trained anti-spoof checkpoint, NIVRA does **not** claim a learned deepfake probability. The UI clearly reports `MVP forensic mode`. The built-in MFCC speaker representation is also an MVP mechanism—not production-grade biometric authentication.
+Without a trained anti-spoof checkpoint, VAJRANAKH does **not** claim a learned deepfake probability. The UI clearly reports `MVP forensic mode`. The built-in MFCC speaker representation is also an MVP mechanism—not production-grade biometric authentication.
 
 ## Fast local run (SQLite)
 
@@ -31,7 +33,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Open `http://localhost:8000`.
 
-The default database is automatically created at `data/nivra.db`.
+The default database is automatically created at `data/vajranakh.db`. If an older `data/nivra.db` exists and the new database does not, VAJRANAKH copies it forward automatically so existing history is preserved.
 
 ## Docker run (PostgreSQL)
 
@@ -45,7 +47,7 @@ Then open `http://localhost:8000`.
 
 ```bash
 pip install -r requirements-ml.txt
-export NIVRA_ANTISPOOF_TORCHSCRIPT=/absolute/path/to/models/antispoof.pt
+export VAJRANAKH_ANTISPOOF_TORCHSCRIPT=/absolute/path/to/models/antispoof.pt
 ```
 
 Expected model boundary:
@@ -54,6 +56,8 @@ Expected model boundary:
 - 16 kHz sample rate
 - `[B]`, `[B,1]`, or `[B,2]` output
 - for 2 logits, index 1 is currently interpreted as spoof
+
+Legacy `NIVRA_ANTISPOOF_TORCHSCRIPT` and `VOXTRUST_ANTISPOOF_TORCHSCRIPT` environment variables remain accepted as compatibility fallbacks.
 
 Validate the exact checkpoint semantics and calibration before deployment.
 
@@ -72,7 +76,7 @@ Interactive API docs are available at `/docs`.
 
 ## Database schema
 
-NIVRA persists four operational entities:
+VAJRANAKH persists four operational entities:
 
 - `enrollments` — voice-profile embeddings and timestamps
 - `call_sessions` — analysis session lifecycle
