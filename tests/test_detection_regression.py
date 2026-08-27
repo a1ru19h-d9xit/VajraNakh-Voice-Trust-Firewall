@@ -53,7 +53,7 @@ def test_high_impact_policy_never_relies_on_low_audio_risk_alone():
     result = fuse_risk(features, context, learned_spoof=0.05, speaker_match=0.98, model_mode="TEST_MODEL")
     assert result.overall_risk >= 60
     assert result.classification in {"HIGH", "CRITICAL"}
-    assert "VERIFY" in result.recommended_action or "BLOCK" in result.recommended_action
+    assert "INDEPENDENT_VERIFICATION" in result.recommended_action or "BLOCK" in result.recommended_action
 
 
 def test_strong_spoof_score_and_identity_match_raise_targeted_clone_risk():
@@ -66,6 +66,8 @@ def test_strong_spoof_score_and_identity_match_raise_targeted_clone_risk():
         model_mode="TEST_MODEL",
     )
     assert result.classification == "CRITICAL"
+    assert result.overall_risk >= 80
+    assert "INDEPENDENT_VERIFICATION" in result.recommended_action
     assert any("targeted voice cloning" in reason.lower() for reason in result.reasons)
 
 
