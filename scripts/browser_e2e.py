@@ -8,7 +8,7 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:8000"
+BASE = "http://localhost:8000"
 MAIL = "http://127.0.0.1:8025/view/latest.txt"
 EMAIL = "browser-e2e@vajranakh.local"
 
