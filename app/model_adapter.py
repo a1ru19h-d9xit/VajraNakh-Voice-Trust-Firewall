@@ -24,9 +24,9 @@ class AntiSpoofModel:
     """
     Production-safe adapter boundary.
 
-    If VOXTRUST_ANTISPOOF_TORCHSCRIPT points to a TorchScript checkpoint, the model
-    is used. Otherwise the API returns no learned deepfake probability; the rest
-    of the system remains functional using explicitly labelled forensic signals.
+    Set NIVRA_ANTISPOOF_TORCHSCRIPT to a TorchScript checkpoint to enable learned
+    anti-spoof scoring. VOXTRUST_ANTISPOOF_TORCHSCRIPT remains supported as a
+    backward-compatible fallback for older local setups.
 
     Expected TorchScript input: float tensor [B, T] at 16 kHz.
     Expected output: either [B], [B,1], or [B,2]. For 2 logits, index 1 is treated
@@ -34,7 +34,10 @@ class AntiSpoofModel:
     """
 
     def __init__(self) -> None:
-        self.path = os.getenv("VOXTRUST_ANTISPOOF_TORCHSCRIPT", "").strip()
+        self.path = (
+            os.getenv("NIVRA_ANTISPOOF_TORCHSCRIPT", "").strip()
+            or os.getenv("VOXTRUST_ANTISPOOF_TORCHSCRIPT", "").strip()
+        )
         self.model = None
         if self.path and torch is not None and Path(self.path).exists():
             self.model = torch.jit.load(self.path, map_location="cpu")
