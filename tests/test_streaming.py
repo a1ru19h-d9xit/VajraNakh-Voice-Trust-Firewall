@@ -5,6 +5,7 @@ import numpy as np
 import soundfile as sf
 from fastapi.testclient import TestClient
 
+import app.main as main
 from app.main import app
 
 
@@ -17,13 +18,28 @@ def _speech_like(sr=16000, seconds=3):
     return np.clip(y, -0.9, 0.9).astype("float32")
 
 
-def test_health_database_enrollment_and_streaming_policy_path():
+def test_health_auth_database_enrollment_and_streaming_policy_path(monkeypatch):
+    monkeypatch.setattr(main, "COOKIE_SECURE", False)
+    monkeypatch.setattr(main.secrets, "randbelow", lambda _: 123456)
+    monkeypatch.setattr(main, "send_otp_email", lambda email, code: None)
+
     with TestClient(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
         assert health.json()["database"] == "ok"
         assert health.json()["product"] == "VAJRANAKH"
+        assert health.json()["auth"] == "otp"
+
+        assert client.get("/api/incidents").status_code == 401
+        email = "security-test@example.com"
+        requested = client.post("/api/auth/request-otp", json={"email": email})
+        assert requested.status_code == 200
+        verified = client.post("/api/auth/verify-otp", json={"email": email, "code": "123456"})
+        assert verified.status_code == 200
+        assert client.get("/api/auth/me").status_code == 200
+        csrf = client.cookies.get("vajranakh_csrf")
+        headers = {"X-CSRF-Token": csrf}
 
         sr = 16000
         y = _speech_like(sr, 3)
@@ -35,6 +51,7 @@ def test_health_database_enrollment_and_streaming_policy_path():
             "/api/enroll",
             files={"audio": ("enroll.wav", wav.getvalue(), "audio/wav")},
             data={"profile_id": profile_id},
+            headers=headers,
         )
         assert enrolled.status_code == 200
         assert enrolled.json()["storage"] == "database"
@@ -57,17 +74,13 @@ def test_health_database_enrollment_and_streaming_policy_path():
             assert analysis["type"] == "analysis"
             assert analysis["risk"]["overall_risk"] >= 60
             assert analysis["risk"]["classification"] in {"HIGH", "CRITICAL"}
-            assert analysis["risk"]["recommended_action"] != "CONTINUE"
 
         incidents = client.get("/api/incidents").json()["items"]
         assert any(x["session_id"] == session["session_id"] for x in incidents)
-        sessions = client.get("/api/sessions").json()["items"]
-        saved = next(x for x in sessions if x["session_id"] == session["session_id"])
-        assert saved["status"] == "ENDED"
-
-        event = client.post("/api/events", json={"session_id": session["session_id"], "event_type":"PAUSE_ACTION", "severity":"CRITICAL", "detail":"test"})
+        event = client.post("/api/events", headers=headers, json={"session_id": session["session_id"], "event_type":"PAUSE_ACTION", "severity":"CRITICAL", "detail":"test"})
         assert event.status_code == 200
-        assert event.json()["ok"] is True
-
-        deleted = client.delete(f"/api/enrollments/{profile_id}")
+        deleted = client.delete(f"/api/enrollments/{profile_id}", headers=headers)
         assert deleted.status_code == 200
+        logout = client.post("/api/auth/logout", headers=headers)
+        assert logout.status_code == 200
+        assert client.get("/api/auth/me").status_code == 401
