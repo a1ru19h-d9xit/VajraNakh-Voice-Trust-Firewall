@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import json
 import re
 import time
 import urllib.request
@@ -10,6 +11,20 @@ from playwright.sync_api import sync_playwright
 BASE = "http://127.0.0.1:8000"
 MAIL = "http://127.0.0.1:8025/view/latest.txt"
 EMAIL = "browser-e2e@vajranakh.local"
+
+
+def wait_for_app() -> None:
+    last_error: Exception | None = None
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(BASE + "/api/health", timeout=2) as response:  # nosec B310 - fixed local CI endpoint
+                payload = json.loads(response.read().decode("utf-8"))
+            if response.status == 200 and payload.get("status") == "ok":
+                return
+        except Exception as exc:
+            last_error = exc
+        time.sleep(1)
+    raise AssertionError(f"VAJRANAKH preview did not become ready: {last_error}")
 
 
 def latest_otp() -> str:
@@ -33,6 +48,7 @@ def assert_no_horizontal_overflow(page) -> None:
 
 
 def main() -> int:
+    wait_for_app()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(viewport={"width": 1440, "height": 1000})
