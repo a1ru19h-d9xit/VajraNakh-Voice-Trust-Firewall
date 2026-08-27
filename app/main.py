@@ -48,7 +48,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="NIVRA Voice Trust Firewall", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="VAJRANAKH Voice Trust Firewall", version="0.3.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 model = AntiSpoofModel()
 
@@ -145,7 +145,7 @@ def health():
     return {
         "status": "ok" if db_ok else "degraded",
         "version": app.version,
-        "product": "NIVRA",
+        "product": "VAJRANAKH",
         "database": "ok" if db_ok else "unavailable",
         "anti_spoof_model": "configured" if model.available else "not_configured",
         "security_principle": "high-risk actions require independent verification",
@@ -206,7 +206,7 @@ async def ws_analyze(ws: WebSocket):
     sample_rate = 16000
     profile_id: Optional[str] = None
     context = Context()
-    session_id = f"nv_{uuid.uuid4().hex[:10]}"
+    session_id = f"vj_{uuid.uuid4().hex[:10]}"
     buffer = np.zeros(0, dtype=np.float32)
     window_s = 3.0
     hop_s = 1.5
