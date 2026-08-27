@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,13 +13,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 BASE = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-LEGACY_SQLITE = DATA_DIR / "nivra.db"
 DEFAULT_SQLITE = DATA_DIR / "vajranakh.db"
-if not DEFAULT_SQLITE.exists() and LEGACY_SQLITE.exists():
-    try:
-        shutil.copy2(LEGACY_SQLITE, DEFAULT_SQLITE)
-    except OSError:
-        pass
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DEFAULT_SQLITE}").strip()
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
@@ -158,7 +151,15 @@ def delete_enrollment(profile_id: str) -> bool:
 def list_enrollments(limit: int = 100) -> list[dict]:
     with db_session() as db:
         rows = db.scalars(select(Enrollment).order_by(Enrollment.updated_at.desc()).limit(limit)).all()
-        return [{"profile_id":r.profile_id,"embedding_dim":r.embedding_dim,"created_at":r.created_at.isoformat(),"updated_at":r.updated_at.isoformat()} for r in rows]
+        return [
+            {
+                "profile_id": r.profile_id,
+                "embedding_dim": r.embedding_dim,
+                "created_at": r.created_at.isoformat(),
+                "updated_at": r.updated_at.isoformat(),
+            }
+            for r in rows
+        ]
 
 
 def create_call_session(session_id: str, profile_id: Optional[str], sample_rate: int) -> None:
@@ -187,24 +188,79 @@ def close_call_session(session_id: str) -> None:
 
 def save_analysis(session_id: str, risk: dict, context: dict) -> None:
     with db_session() as db:
-        db.add(AnalysisEvent(session_id=session_id,overall_risk=int(risk["overall_risk"]),classification=str(risk["classification"]),recommended_action=str(risk["recommended_action"]),confidence=float(risk["confidence"]),forensic_anomaly=float(risk["forensic_anomaly"]),learned_spoof_probability=risk.get("learned_spoof_probability"),speaker_match=risk.get("speaker_match"),context_risk=float(risk["context_risk"]),quality_score=float(risk["quality_score"]),model_mode=str(risk["model_mode"]),reasons=list(risk.get("reasons") or []),context=dict(context)))
+        db.add(
+            AnalysisEvent(
+                session_id=session_id,
+                overall_risk=int(risk["overall_risk"]),
+                classification=str(risk["classification"]),
+                recommended_action=str(risk["recommended_action"]),
+                confidence=float(risk["confidence"]),
+                forensic_anomaly=float(risk["forensic_anomaly"]),
+                learned_spoof_probability=risk.get("learned_spoof_probability"),
+                speaker_match=risk.get("speaker_match"),
+                context_risk=float(risk["context_risk"]),
+                quality_score=float(risk["quality_score"]),
+                model_mode=str(risk["model_mode"]),
+                reasons=list(risk.get("reasons") or []),
+                context=dict(context),
+            )
+        )
 
 
 def list_incidents(limit: int = 50) -> list[dict]:
     with db_session() as db:
-        rows = db.scalars(select(AnalysisEvent).where(AnalysisEvent.classification.in_(["HIGH","CRITICAL"])).order_by(AnalysisEvent.created_at.desc()).limit(limit)).all()
-        return [{"id":r.id,"session_id":r.session_id,"created_at":r.created_at.isoformat(),"overall_risk":r.overall_risk,"classification":r.classification,"recommended_action":r.recommended_action,"reasons":r.reasons,"context":r.context} for r in rows]
+        rows = db.scalars(
+            select(AnalysisEvent)
+            .where(AnalysisEvent.classification.in_(["HIGH", "CRITICAL"]))
+            .order_by(AnalysisEvent.created_at.desc())
+            .limit(limit)
+        ).all()
+        return [
+            {
+                "id": r.id,
+                "session_id": r.session_id,
+                "created_at": r.created_at.isoformat(),
+                "overall_risk": r.overall_risk,
+                "classification": r.classification,
+                "recommended_action": r.recommended_action,
+                "reasons": r.reasons,
+                "context": r.context,
+            }
+            for r in rows
+        ]
 
 
 def list_sessions(limit: int = 50) -> list[dict]:
     with db_session() as db:
         rows = db.scalars(select(CallSession).order_by(CallSession.created_at.desc()).limit(limit)).all()
-        return [{"session_id":r.session_id,"profile_id":r.profile_id,"sample_rate":r.sample_rate,"status":r.status,"created_at":r.created_at.isoformat(),"ended_at":r.ended_at.isoformat() if r.ended_at else None} for r in rows]
+        return [
+            {
+                "session_id": r.session_id,
+                "profile_id": r.profile_id,
+                "sample_rate": r.sample_rate,
+                "status": r.status,
+                "created_at": r.created_at.isoformat(),
+                "ended_at": r.ended_at.isoformat() if r.ended_at else None,
+            }
+            for r in rows
+        ]
 
 
 def save_operator_event(session_id: Optional[str], event_type: str, severity: str, detail: str) -> dict:
     with db_session() as db:
-        row = OperatorEvent(session_id=session_id,event_type=event_type[:40],severity=severity[:20],detail=detail[:2000])
+        row = OperatorEvent(
+            session_id=session_id,
+            event_type=event_type[:40],
+            severity=severity[:20],
+            detail=detail[:2000],
+        )
         db.add(row)
         db.flush()
-        return {"id":row.id,"session_id":row.session_id,"event_type":row.event_type,"severity":row.severity,"detail":row.detail,"created_at":row.created_at.isoformat()}
+        return {
+            "id": row.id,
+            "session_id": row.session_id,
+            "event_type": row.event_type,
+            "severity": row.severity,
+            "detail": row.detail,
+            "created_at": row.created_at.isoformat(),
+        }
