@@ -1,1 +1,135 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>VAJRANAKH — Secure Console</title><link rel="stylesheet" href="/static/styles.css"></head><body><div class="app-shell"><aside class="sidebar"><a class="brand" href="/"><div class="mark">V</div><div><strong>VAJRANAKH</strong><span>VOICE TRUST FIREWALL</span></div></a><nav><button class="nav active">Live Defense</button><button class="nav">Incidents <span id="incidentCount">0</span></button><button class="nav">Policies</button><button class="nav">Integrations</button></nav><div class="model-card"><div class="eyebrow">DETECTION ENGINE</div><strong id="modelMode">Checking…</strong><p id="modelNote">Loading backend status.</p></div></aside><main><header><div><div class="eyebrow">LIVE COMMUNICATION DEFENSE</div><h1>VAJRANAKH Trust Console</h1></div><div class="header-actions"><span id="userEmail" class="user-chip">Authenticated</span><button id="logoutBtn" class="text-btn">Sign out</button><span id="connection" class="pill neutral">OFFLINE</span><button id="startBtn" class="primary">Start live analysis</button></div></header><section class="hero-grid"><article class="score-card"><div class="score-top"><span>INTERACTION RISK</span><span id="statusPill" class="pill neutral">NO SIGNAL</span></div><div class="score-ring" id="scoreRing"><div><strong id="score">—</strong><span>/100</span></div></div><h2 id="actionTitle">Awaiting live audio</h2><p id="actionText">Start analysis to evaluate voice, identity and transaction context.</p><div class="action-row"><button id="verifyBtn" class="secondary">Verify device</button><button id="pauseBtn" class="secondary danger">Pause action</button></div></article><article class="signal-card"><div class="card-title"><h3>Trust signals</h3><span id="confidence">Confidence —</span></div><div class="metric"><div><span>Forensic anomaly</span><b id="forensicLabel">—</b></div><div class="bar"><i id="forensicBar"></i></div></div><div class="metric"><div><span>Learned anti-spoof</span><b id="spoofLabel">Unavailable</b></div><div class="bar"><i id="spoofBar"></i></div></div><div class="metric"><div><span>Speaker match</span><b id="speakerLabel">Not enrolled</b></div><div class="bar good"><i id="speakerBar"></i></div></div><div class="metric"><div><span>Context risk</span><b id="contextLabel">—</b></div><div class="bar"><i id="contextBar"></i></div></div><div class="metric"><div><span>Audio quality</span><b id="qualityLabel">—</b></div><div class="bar good"><i id="qualityBar"></i></div></div><div class="evidence" id="evidence"><div class="empty">Evidence will appear here as the call is analyzed.</div></div></article></section><section class="lower-grid"><article class="panel"><div class="card-title"><h3>Transaction context</h3><span>Risk-aware policy</span></div><div class="form-grid"><label>Amount (₹)<input id="amount" type="number" min="0" value="0"></label><label>Voice profile<input id="profileId" type="text" autocomplete="off" placeholder="Enter enrolled profile ID"></label></div><div class="checks"><label><input id="newBeneficiary" type="checkbox"> New beneficiary</label><label><input id="privileged" type="checkbox"> Privileged action</label><label><input id="unknownDevice" type="checkbox"> Unknown device</label><label><input id="callerKnown" type="checkbox" checked> Known caller</label><label><input id="urgency" type="checkbox"> Urgency / process bypass detected</label></div><div class="enroll-box"><div><strong>Speaker enrollment</strong><p>Record a clean reference sample. No profile is preloaded or seeded. Current speaker representation is an MVP mechanism and should be replaced with calibrated ECAPA/SASV for production biometric use.</p></div><button id="enrollBtn" class="secondary">Record 6s enrollment</button></div></article><article class="panel timeline-panel"><div class="card-title"><h3>Incident timeline</h3><button id="clearBtn" class="text-btn">Clear view</button></div><div id="timeline" class="timeline"><div class="empty">No security events yet.</div></div></article></section><section class="panel live-panel"><div class="card-title"><h3>Live audio</h3><span id="sessionId">No active session</span></div><canvas id="wave" width="1200" height="150"></canvas><div class="footnote"><b>Security rule:</b> VAJRANAKH never treats a reassuring voice score as sufficient authorization for a high-impact action. Sensitive actions require independent verification.</div></section></main></div><script src="/static/app.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#071014">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="VAJRANAKH">
+  <title>VAJRANAKH — Secure Console</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/vajranakh-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/">
+        <div class="mark">V</div>
+        <div><strong>VAJRANAKH</strong><span>VOICE TRUST FIREWALL</span></div>
+      </a>
+      <nav>
+        <button class="nav active">Live Defense</button>
+        <button class="nav">Incidents <span id="incidentCount">0</span></button>
+        <button class="nav">Profiles <span id="profileCount">0</span></button>
+        <button class="nav">Integrations</button>
+      </nav>
+      <div class="model-card">
+        <div class="eyebrow">DETECTION ENGINE</div>
+        <strong id="modelMode">Checking…</strong>
+        <p id="modelNote">Loading backend status.</p>
+      </div>
+    </aside>
+
+    <main>
+      <header>
+        <div>
+          <div class="eyebrow">LIVE COMMUNICATION DEFENSE</div>
+          <h1>VAJRANAKH Trust Console</h1>
+        </div>
+        <div class="header-actions">
+          <span id="userEmail" class="user-chip">Authenticated</span>
+          <button id="logoutBtn" class="text-btn">Sign out</button>
+          <span id="connection" class="pill neutral">OFFLINE</span>
+          <button id="startBtn" class="primary">Start live analysis</button>
+        </div>
+      </header>
+
+      <section class="hero-grid">
+        <article class="score-card">
+          <div class="score-top"><span>INTERACTION RISK</span><span id="statusPill" class="pill neutral">NO SIGNAL</span></div>
+          <div class="score-ring" id="scoreRing"><div><strong id="score">—</strong><span>/100</span></div></div>
+          <h2 id="actionTitle">Awaiting live audio</h2>
+          <p id="actionText">Start analysis to evaluate voice, identity and transaction context.</p>
+          <div class="action-row">
+            <button id="verifyBtn" class="secondary">Verify device</button>
+            <button id="pauseBtn" class="secondary danger">Pause action</button>
+          </div>
+        </article>
+
+        <article class="signal-card">
+          <div class="card-title"><h3>Trust signals</h3><span id="confidence">Confidence —</span></div>
+          <div class="metric"><div><span>Forensic anomaly</span><b id="forensicLabel">—</b></div><div class="bar"><i id="forensicBar"></i></div></div>
+          <div class="metric"><div><span>Learned anti-spoof</span><b id="spoofLabel">Unavailable</b></div><div class="bar"><i id="spoofBar"></i></div></div>
+          <div class="metric"><div><span>Speaker match</span><b id="speakerLabel">Not enrolled</b></div><div class="bar good"><i id="speakerBar"></i></div></div>
+          <div class="metric"><div><span>Context risk</span><b id="contextLabel">—</b></div><div class="bar"><i id="contextBar"></i></div></div>
+          <div class="metric"><div><span>Audio quality</span><b id="qualityLabel">—</b></div><div class="bar good"><i id="qualityBar"></i></div></div>
+          <div class="evidence" id="evidence"><div class="empty">Evidence will appear here as the call is analyzed.</div></div>
+        </article>
+      </section>
+
+      <section class="lower-grid">
+        <article class="panel">
+          <div class="card-title"><h3>Transaction context</h3><span>Risk-aware policy</span></div>
+          <div class="form-grid">
+            <label>Amount (₹)<input id="amount" type="number" min="0" value="0"></label>
+            <label>Voice profile
+              <select id="profileId">
+                <option value="">No profile selected</option>
+              </select>
+            </label>
+          </div>
+          <div class="checks">
+            <label><input id="newBeneficiary" type="checkbox"> New beneficiary</label>
+            <label><input id="privileged" type="checkbox"> Privileged action</label>
+            <label><input id="unknownDevice" type="checkbox"> Unknown device</label>
+            <label><input id="callerKnown" type="checkbox" checked> Known caller</label>
+            <label><input id="urgency" type="checkbox"> Urgency / process bypass detected</label>
+          </div>
+          <div class="enroll-box">
+            <div>
+              <strong>Speaker enrollment</strong>
+              <p>Select one of your profiles, then record a clean reference sample. No profile or sample is preloaded.</p>
+            </div>
+            <button id="enrollBtn" class="secondary">Record 6s enrollment</button>
+          </div>
+        </article>
+
+        <article class="panel timeline-panel">
+          <div class="card-title"><h3>Incident timeline</h3><button id="clearBtn" class="text-btn">Clear view</button></div>
+          <div id="timeline" class="timeline"><div class="empty">No security events yet.</div></div>
+        </article>
+      </section>
+
+      <section class="profile-grid">
+        <article class="panel">
+          <div class="card-title"><h3>Your voice profiles</h3><span>Private to this account</span></div>
+          <form id="profileForm" class="inline-form">
+            <label>Profile name<input id="newProfileName" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Finance approval voice"></label>
+            <button class="secondary" type="submit">Create profile</button>
+          </form>
+          <div id="profileList" class="profile-list"><div class="empty">No voice profiles yet.</div></div>
+        </article>
+
+        <article class="panel">
+          <div class="card-title"><h3>Account</h3><span>Email verified</span></div>
+          <form id="accountForm" class="inline-form stacked">
+            <label>Display name<input id="displayName" type="text" maxlength="100" autocomplete="name" placeholder="Your name"></label>
+            <button class="secondary" type="submit">Save account</button>
+          </form>
+          <div class="footnote">Authentication is passwordless email OTP. Sensitive actions remain subject to independent verification policy.</div>
+        </article>
+      </section>
+
+      <section class="panel live-panel">
+        <div class="card-title"><h3>Live audio</h3><span id="sessionId">No active session</span></div>
+        <canvas id="wave" width="1200" height="150"></canvas>
+        <div class="footnote"><b>Security rule:</b> VAJRANAKH never treats a reassuring voice score as sufficient authorization for a high-impact action. Sensitive actions require independent verification.</div>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
