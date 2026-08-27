@@ -23,7 +23,7 @@ def test_health_database_enrollment_and_streaming_policy_path():
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
         assert health.json()["database"] == "ok"
-        assert health.json()["product"] == "NIVRA"
+        assert health.json()["product"] == "VAJRANAKH"
 
         sr = 16000
         y = _speech_like(sr, 3)
@@ -44,7 +44,7 @@ def test_health_database_enrollment_and_streaming_policy_path():
         with client.websocket_connect("/ws/analyze") as ws:
             session = ws.receive_json()
             assert session["type"] == "session"
-            assert session["session_id"].startswith("nv_")
+            assert session["session_id"].startswith("vj_")
             ws.send_text(json.dumps({
                 "type":"config","sample_rate":sr,"profile_id":profile_id,
                 "context":{"transaction_amount":25_000_000,"new_beneficiary":True,"privileged_action":True,"unknown_device":True,"caller_known":False,"urgency_language":True}
