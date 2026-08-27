@@ -58,14 +58,36 @@ def test_security_center_policy_devices_sessions_api_credentials_and_integration
         issued = client.post(
             "/api/api-credentials",
             headers=headers,
-            json={"name": "CI integration", "scopes": ["analysis:read", "incidents:read"]},
+            json={"name": "CI integration", "scopes": ["incidents:read", "profiles:read", "model:read"]},
         )
         assert issued.status_code == 200
         credential = issued.json()["credential"]
-        assert credential["token"].startswith("vj_live_")
+        token = credential["token"]
+        assert token.startswith("vj_live_")
         listed = client.get("/api/api-credentials").json()["items"]
         assert any(item["id"] == credential["id"] and "token" not in item for item in listed)
+
+        bearer = {"Authorization": f"Bearer {token}"}
+        whoami = client.get("/api/v1/whoami", headers=bearer)
+        assert whoami.status_code == 200
+        assert "incidents:read" in whoami.json()["scopes"]
+        assert client.get("/api/v1/incidents", headers=bearer).status_code == 200
+        assert client.get("/api/v1/profiles", headers=bearer).status_code == 200
+        model = client.get("/api/v1/model", headers=bearer)
+        assert model.status_code == 200
+        assert model.json()["product"] == "VAJRANAKH"
+
         assert client.delete(f"/api/api-credentials/{credential['id']}", headers=headers).status_code == 200
+        assert client.get("/api/v1/whoami", headers=bearer).status_code == 401
+
+        limited = client.post(
+            "/api/api-credentials",
+            headers=headers,
+            json={"name": "Profiles only", "scopes": ["profiles:read"]},
+        ).json()["credential"]
+        limited_bearer = {"Authorization": f"Bearer {limited['token']}"}
+        assert client.get("/api/v1/profiles", headers=limited_bearer).status_code == 200
+        assert client.get("/api/v1/incidents", headers=limited_bearer).status_code == 403
 
         blocked_local = client.post(
             "/api/integrations",
@@ -102,5 +124,5 @@ def test_security_center_mutations_require_csrf(monkeypatch):
     with TestClient(app) as client:
         _login(client, monkeypatch, "csrf-security@example.com", 333333)
         assert client.put("/api/policy", json={}).status_code == 403
-        assert client.post("/api/api-credentials", json={"name": "bad", "scopes": ["analysis:read"]}).status_code == 403
+        assert client.post("/api/api-credentials", json={"name": "bad", "scopes": ["profiles:read"]}).status_code == 403
         assert client.post("/api/integrations", json={"name": "bad", "endpoint": "https://security.example.com/h", "kind": "webhook"}).status_code == 403
