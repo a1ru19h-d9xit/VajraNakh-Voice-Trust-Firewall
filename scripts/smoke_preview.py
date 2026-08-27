@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 APP = "http://127.0.0.1:8000"
-MAIL = "http://127.0.0.1:8025"
+MAIL_HOST = "127.0.0.1"
+MAIL_PORT = 8025
 EMAIL = "preview-smoke@vajranakh.local"
 
 jar = http.cookiejar.CookieJar()
@@ -30,7 +33,8 @@ def request(path: str, *, method: str = "GET", data: dict | None = None, csrf: b
     req = urllib.request.Request(APP + path, data=body, headers=headers, method=method)
     with opener.open(req, timeout=10) as response:
         payload = response.read()
-        return response.status, json.loads(payload) if payload and response.headers.get_content_type() == "application/json" else payload.decode("utf-8", "replace")
+        content_type = response.headers.get_content_type()
+        return response.status, json.loads(payload) if payload and content_type == "application/json" else payload.decode("utf-8", "replace")
 
 
 def wait_for_health() -> None:
@@ -46,19 +50,28 @@ def wait_for_health() -> None:
     raise RuntimeError(f"VAJRANAKH health check did not become ready: {last}")
 
 
+def mailpit_get(path: str) -> tuple[int, str]:
+    """Fetch from the fixed local Mailpit host without accepting arbitrary URL schemes."""
+    conn = http.client.HTTPConnection(MAIL_HOST, MAIL_PORT, timeout=5)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        return response.status, response.read().decode("utf-8", "replace")
+    finally:
+        conn.close()
+
+
 def latest_otp() -> str:
     last = ""
     for _ in range(30):
-        try:
-            with urllib.request.urlopen(MAIL + "/view/latest.txt", timeout=5) as response:
-                text = response.read().decode("utf-8", "replace")
+        status, text = mailpit_get("/view/latest.txt")
+        if status == 200:
             last = text
             match = re.search(r"\b(\d{6})\b", text)
             if match:
                 return match.group(1)
-        except urllib.error.HTTPError as exc:
-            if exc.code != 404:
-                raise
+        elif status != 404:
+            raise RuntimeError(f"Mailpit returned HTTP {status}")
         time.sleep(1)
     raise RuntimeError(f"OTP email not found in Mailpit. Latest body: {last[:200]!r}")
 
@@ -69,7 +82,7 @@ def main() -> int:
     status, landing = request("/")
     assert status == 200 and "VAJRANAKH" in landing
     status, login = request("/login")
-    assert status == 200 and "create your account" in login
+    assert status == 200 and "create your account" in login.lower()
 
     status, requested = request("/api/auth/request-otp", method="POST", data={"email": EMAIL})
     assert status == 200 and requested["ok"] is True
