@@ -8,3 +8,8 @@ __pycache__/
 *.log
 coverage.xml
 htmlcov/
+data/*.db
+data/*.db-*
+data/enrollments/
+models/*.pt
+models/*.pth
