@@ -1,5 +1,5 @@
 fastapi>=0.110
-uvicorn[standard]>=0.27
+uvicorn[standard]>=0.52.4
 numpy>=1.26
 scipy>=1.11
 librosa>=0.10
