@@ -4,21 +4,21 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="robots" content="noindex,nofollow">
-  <meta name="theme-color" content="#071014">
+  <meta name="theme-color" content="#f7fbfc">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="VAJRANAKH">
   <title>VAJRANAKH — Secure Console</title>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/vajranakh-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/theme.css">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand" href="/">
-        <div class="mark">V</div>
+        <img class="logo-mark" src="/static/vajranakh-icon.svg" alt="VAJRANAKH logo">
         <div><strong>VAJRANAKH</strong><span>VOICE TRUST FIREWALL</span></div>
       </a>
       <nav>
@@ -38,7 +38,7 @@
       <header>
         <div>
           <div class="eyebrow">LIVE COMMUNICATION DEFENSE</div>
-          <h1>VAJRANAKH Trust Console</h1>
+          <h1>Trust Console</h1>
         </div>
         <div class="header-actions">
           <span id="userEmail" class="user-chip">Authenticated</span>
@@ -55,7 +55,7 @@
           <h2 id="actionTitle">Awaiting live audio</h2>
           <p id="actionText">Start analysis to evaluate voice, identity and transaction context.</p>
           <div class="action-row">
-            <button id="verifyBtn" class="secondary">Verify device</button>
+            <button id="verifyBtn" class="secondary">Verify independently</button>
             <button id="pauseBtn" class="secondary danger">Pause action</button>
           </div>
         </article>
@@ -108,7 +108,7 @@
         <article class="panel">
           <div class="card-title"><h3>Your voice profiles</h3><span>Private to this account</span></div>
           <form id="profileForm" class="inline-form">
-            <label>Profile name<input id="newProfileName" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Finance approval voice"></label>
+            <label>Profile name<input id="newProfileName" type="text" maxlength="80" autocomplete="off" placeholder="e.g. Finance approval"></label>
             <button class="secondary" type="submit">Create profile</button>
           </form>
           <div id="profileList" class="profile-list"><div class="empty">No voice profiles yet.</div></div>
