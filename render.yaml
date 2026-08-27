@@ -5,6 +5,7 @@ services:
     plan: starter
     healthCheckPath: /api/health
     autoDeployTrigger: off
+    preDeployCommand: alembic upgrade head
     envVars:
       - key: DATABASE_URL
         fromDatabase:
