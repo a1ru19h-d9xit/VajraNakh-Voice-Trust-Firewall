@@ -46,12 +46,13 @@ def test_health_public_registration_profiles_and_streaming(monkeypatch):
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
         assert health.json()["product"] == "VAJRANAKH"
-        assert health.json()["version"] == "0.6.0"
+        assert health.json()["version"] == "0.7.0"
         assert "database" not in health.json()
 
         assert client.get("/api/profiles").status_code == 401
         assert client.get("/api/incidents").status_code == 401
         assert client.get("/api/security/status").status_code == 401
+        assert client.get("/api/security/overview").status_code == 401
 
         headers = _login(client, monkeypatch, "security-test@example.com")
         me = client.get("/api/auth/me")
