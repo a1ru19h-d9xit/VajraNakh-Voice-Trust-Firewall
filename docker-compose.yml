@@ -1,0 +1,28 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nivra
+      POSTGRES_USER: nivra
+      POSTGRES_PASSWORD: nivra
+    volumes:
+      - nivra_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nivra -d nivra"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://nivra:nivra@db:5432/nivra
+      MAX_ENROLLMENT_UPLOAD_BYTES: 10485760
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  nivra_postgres:
