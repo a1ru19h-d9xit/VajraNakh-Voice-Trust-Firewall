@@ -15,6 +15,10 @@ services:
         value: "1"
       - key: TRUST_PROXY_HEADERS
         value: "1"
+      - key: BIND_SESSION_IP
+        value: "0"
+      - key: PUBLIC_ORIGIN
+        sync: false
       - key: OTP_TTL_MINUTES
         value: "10"
       - key: SESSION_TTL_HOURS
