@@ -88,7 +88,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="VAJRANAKH Voice Trust Firewall",
-    version="0.6.0",
+    version="0.7.0",
     lifespan=lifespan,
     docs_url="/docs" if EXPOSE_API_DOCS else None,
     redoc_url=None,
@@ -580,3 +580,8 @@ async def ws_analyze(ws: WebSocket):
             pass
     finally:
         close_call_session(session_id, user_id)
+
+
+from .feature_router import build_feature_router
+
+app.include_router(build_feature_router(require_user, require_csrf, digest))
