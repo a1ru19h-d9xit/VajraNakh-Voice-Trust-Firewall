@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 import numpy as np
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, create_engine, func, select, text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, create_engine, func, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 BASE = Path(__file__).resolve().parent.parent
@@ -36,7 +36,8 @@ class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     email: Mapped[str] = mapped_column(String(254), unique=True, index=True, nullable=False)
-    role: Mapped[str] = mapped_column(String(32), default="analyst", nullable=False)
+    display_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    role: Mapped[str] = mapped_column(String(32), default="user", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -78,11 +79,15 @@ class SecurityEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
 
 
-class Enrollment(Base):
-    __tablename__ = "enrollments"
-    profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    embedding_dim: Mapped[int] = mapped_column(Integer, nullable=False)
+class VoiceProfile(Base):
+    __tablename__ = "voice_profiles"
+    __table_args__ = (UniqueConstraint("owner_user_id", "name", name="uq_voice_profile_owner_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    embedding: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    embedding_dim: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -90,17 +95,19 @@ class Enrollment(Base):
 class CallSession(Base):
     __tablename__ = "call_sessions"
     session_id: Mapped[str] = mapped_column(String(40), primary_key=True)
-    profile_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    profile_id: Mapped[Optional[str]] = mapped_column(ForeignKey("voice_profiles.id", ondelete="SET NULL"), nullable=True, index=True)
     sample_rate: Mapped[int] = mapped_column(Integer, default=16000, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
     ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AnalysisEvent(Base):
     __tablename__ = "analysis_events"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    session_id: Mapped[str] = mapped_column(ForeignKey("call_sessions.session_id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    session_id: Mapped[str] = mapped_column(ForeignKey("call_sessions.session_id", ondelete="CASCADE"), index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
     overall_risk: Mapped[int] = mapped_column(Integer, nullable=False)
     classification: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
@@ -119,6 +126,7 @@ class AnalysisEvent(Base):
 class OperatorEvent(Base):
     __tablename__ = "operator_events"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
     session_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)
     event_type: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -160,7 +168,16 @@ def get_or_create_user(email: str) -> dict:
             db.add(row)
             db.flush()
         row.last_login_at = utcnow()
-        return {"id": row.id, "email": row.email, "role": row.role, "is_active": row.is_active}
+        return {"id": row.id, "email": row.email, "display_name": row.display_name, "role": row.role, "is_active": row.is_active}
+
+
+def update_user_profile(user_id: str, display_name: Optional[str]) -> dict:
+    with db_session() as db:
+        row = db.get(User, user_id)
+        if row is None:
+            raise ValueError("User not found")
+        row.display_name = (display_name or "").strip()[:100] or None
+        return {"id": row.id, "email": row.email, "display_name": row.display_name, "role": row.role}
 
 
 def get_user_by_session(token_hash: str, ip_hash: Optional[str] = None, ua_hash: Optional[str] = None) -> Optional[dict]:
@@ -176,7 +193,7 @@ def get_user_by_session(token_hash: str, ip_hash: Optional[str] = None, ua_hash:
         user = db.get(User, row.user_id)
         if user is None or not user.is_active:
             return None
-        return {"session_id": row.id, "user_id": user.id, "email": user.email, "role": user.role, "expires_at": aware_utc(row.expires_at).isoformat()}
+        return {"session_id": row.id, "user_id": user.id, "email": user.email, "display_name": user.display_name, "role": user.role, "expires_at": aware_utc(row.expires_at).isoformat()}
 
 
 def create_otp_challenge(email: str, code_hash: str, expires_at: datetime, ip_hash: str, ua_hash: str) -> str:
@@ -243,48 +260,80 @@ def purge_expired_auth_records() -> None:
             db.delete(row)
 
 
-def save_enrollment(profile_id: str, embedding: np.ndarray) -> None:
+def create_voice_profile(user_id: str, name: str) -> dict:
+    clean = " ".join(name.strip().split())[:80]
+    if not clean:
+        raise ValueError("Profile name is required")
+    with db_session() as db:
+        exists = db.scalar(select(VoiceProfile).where(VoiceProfile.owner_user_id == user_id, func.lower(VoiceProfile.name) == clean.lower()))
+        if exists:
+            raise ValueError("A profile with this name already exists")
+        row = VoiceProfile(owner_user_id=user_id, name=clean)
+        db.add(row)
+        db.flush()
+        return profile_dict(row)
+
+
+def profile_dict(row: VoiceProfile) -> dict:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "enrolled": bool(row.embedding and row.embedding_dim),
+        "embedding_dim": row.embedding_dim,
+        "created_at": aware_utc(row.created_at).isoformat(),
+        "updated_at": aware_utc(row.updated_at).isoformat(),
+    }
+
+
+def list_voice_profiles(user_id: str, limit: int = 100) -> list[dict]:
+    with db_session() as db:
+        rows = db.scalars(select(VoiceProfile).where(VoiceProfile.owner_user_id == user_id).order_by(VoiceProfile.updated_at.desc()).limit(limit)).all()
+        return [profile_dict(r) for r in rows]
+
+
+def get_voice_profile(user_id: str, profile_id: str) -> Optional[dict]:
+    with db_session() as db:
+        row = db.scalar(select(VoiceProfile).where(VoiceProfile.id == profile_id, VoiceProfile.owner_user_id == user_id))
+        return profile_dict(row) if row else None
+
+
+def save_enrollment(user_id: str, profile_id: str, embedding: np.ndarray) -> None:
     arr = np.asarray(embedding, dtype=np.float32).reshape(-1)
     with db_session() as db:
-        row = db.get(Enrollment, profile_id)
-        if row:
-            row.embedding, row.embedding_dim, row.updated_at = arr.tobytes(), int(arr.size), utcnow()
-        else:
-            db.add(Enrollment(profile_id=profile_id, embedding=arr.tobytes(), embedding_dim=int(arr.size)))
+        row = db.scalar(select(VoiceProfile).where(VoiceProfile.id == profile_id, VoiceProfile.owner_user_id == user_id))
+        if row is None:
+            raise ValueError("Voice profile not found")
+        row.embedding = arr.tobytes()
+        row.embedding_dim = int(arr.size)
+        row.updated_at = utcnow()
 
 
-def load_enrollment(profile_id: str) -> Optional[np.ndarray]:
+def load_enrollment(user_id: str, profile_id: str) -> Optional[np.ndarray]:
     with db_session() as db:
-        row = db.get(Enrollment, profile_id)
-        if not row:
+        row = db.scalar(select(VoiceProfile).where(VoiceProfile.id == profile_id, VoiceProfile.owner_user_id == user_id))
+        if row is None or row.embedding is None or not row.embedding_dim:
             return None
         arr = np.frombuffer(row.embedding, dtype=np.float32).copy()
         return arr if arr.size == row.embedding_dim else None
 
 
-def delete_enrollment(profile_id: str) -> bool:
+def delete_voice_profile(user_id: str, profile_id: str) -> bool:
     with db_session() as db:
-        row = db.get(Enrollment, profile_id)
-        if not row:
+        row = db.scalar(select(VoiceProfile).where(VoiceProfile.id == profile_id, VoiceProfile.owner_user_id == user_id))
+        if row is None:
             return False
         db.delete(row)
         return True
 
 
-def list_enrollments(limit: int = 100) -> list[dict]:
+def create_call_session(session_id: str, user_id: str, profile_id: Optional[str], sample_rate: int) -> None:
     with db_session() as db:
-        rows = db.scalars(select(Enrollment).order_by(Enrollment.updated_at.desc()).limit(limit)).all()
-        return [{"profile_id": r.profile_id, "embedding_dim": r.embedding_dim, "created_at": aware_utc(r.created_at).isoformat(), "updated_at": aware_utc(r.updated_at).isoformat()} for r in rows]
+        db.add(CallSession(session_id=session_id, user_id=user_id, profile_id=profile_id, sample_rate=sample_rate))
 
 
-def create_call_session(session_id: str, profile_id: Optional[str], sample_rate: int) -> None:
+def update_call_session(session_id: str, user_id: str, *, profile_id: Optional[str] = None, sample_rate: Optional[int] = None) -> None:
     with db_session() as db:
-        db.add(CallSession(session_id=session_id, profile_id=profile_id, sample_rate=sample_rate))
-
-
-def update_call_session(session_id: str, *, profile_id: Optional[str] = None, sample_rate: Optional[int] = None) -> None:
-    with db_session() as db:
-        row = db.get(CallSession, session_id)
+        row = db.scalar(select(CallSession).where(CallSession.session_id == session_id, CallSession.user_id == user_id))
         if row:
             if profile_id is not None:
                 row.profile_id = profile_id
@@ -292,33 +341,53 @@ def update_call_session(session_id: str, *, profile_id: Optional[str] = None, sa
                 row.sample_rate = sample_rate
 
 
-def close_call_session(session_id: str) -> None:
+def close_call_session(session_id: str, user_id: str) -> None:
     with db_session() as db:
-        row = db.get(CallSession, session_id)
+        row = db.scalar(select(CallSession).where(CallSession.session_id == session_id, CallSession.user_id == user_id))
         if row:
-            row.status, row.ended_at = "ENDED", utcnow()
+            row.status = "ENDED"
+            row.ended_at = utcnow()
 
 
-def save_analysis(session_id: str, risk: dict, context: dict) -> None:
+def save_analysis(session_id: str, user_id: str, risk: dict, context: dict) -> None:
     with db_session() as db:
-        db.add(AnalysisEvent(session_id=session_id, overall_risk=int(risk["overall_risk"]), classification=str(risk["classification"]), recommended_action=str(risk["recommended_action"]), confidence=float(risk["confidence"]), forensic_anomaly=float(risk["forensic_anomaly"]), learned_spoof_probability=risk.get("learned_spoof_probability"), speaker_match=risk.get("speaker_match"), context_risk=float(risk["context_risk"]), quality_score=float(risk["quality_score"]), model_mode=str(risk["model_mode"]), reasons=list(risk.get("reasons") or []), context=dict(context)))
+        db.add(AnalysisEvent(
+            user_id=user_id,
+            session_id=session_id,
+            overall_risk=int(risk["overall_risk"]),
+            classification=str(risk["classification"]),
+            recommended_action=str(risk["recommended_action"]),
+            confidence=float(risk["confidence"]),
+            forensic_anomaly=float(risk["forensic_anomaly"]),
+            learned_spoof_probability=risk.get("learned_spoof_probability"),
+            speaker_match=risk.get("speaker_match"),
+            context_risk=float(risk["context_risk"]),
+            quality_score=float(risk["quality_score"]),
+            model_mode=str(risk["model_mode"]),
+            reasons=list(risk.get("reasons") or []),
+            context=dict(context),
+        ))
 
 
-def list_incidents(limit: int = 50) -> list[dict]:
+def list_incidents(user_id: str, limit: int = 50) -> list[dict]:
     with db_session() as db:
-        rows = db.scalars(select(AnalysisEvent).where(AnalysisEvent.classification.in_(["HIGH", "CRITICAL"])).order_by(AnalysisEvent.created_at.desc()).limit(limit)).all()
+        rows = db.scalars(select(AnalysisEvent).where(AnalysisEvent.user_id == user_id, AnalysisEvent.classification.in_(["HIGH", "CRITICAL"])).order_by(AnalysisEvent.created_at.desc()).limit(limit)).all()
         return [{"id": r.id, "session_id": r.session_id, "created_at": aware_utc(r.created_at).isoformat(), "overall_risk": r.overall_risk, "classification": r.classification, "recommended_action": r.recommended_action, "reasons": r.reasons, "context": r.context} for r in rows]
 
 
-def list_sessions(limit: int = 50) -> list[dict]:
+def list_sessions(user_id: str, limit: int = 50) -> list[dict]:
     with db_session() as db:
-        rows = db.scalars(select(CallSession).order_by(CallSession.created_at.desc()).limit(limit)).all()
+        rows = db.scalars(select(CallSession).where(CallSession.user_id == user_id).order_by(CallSession.created_at.desc()).limit(limit)).all()
         return [{"session_id": r.session_id, "profile_id": r.profile_id, "sample_rate": r.sample_rate, "status": r.status, "created_at": aware_utc(r.created_at).isoformat(), "ended_at": aware_utc(r.ended_at).isoformat() if r.ended_at else None} for r in rows]
 
 
-def save_operator_event(session_id: Optional[str], event_type: str, severity: str, detail: str) -> dict:
+def save_operator_event(user_id: str, session_id: Optional[str], event_type: str, severity: str, detail: str) -> dict:
     with db_session() as db:
-        row = OperatorEvent(session_id=session_id, event_type=event_type[:40], severity=severity[:20], detail=detail[:2000])
+        if session_id:
+            owned = db.scalar(select(CallSession.session_id).where(CallSession.session_id == session_id, CallSession.user_id == user_id))
+            if not owned:
+                raise ValueError("Session not found")
+        row = OperatorEvent(user_id=user_id, session_id=session_id, event_type=event_type[:40], severity=severity[:20], detail=detail[:2000])
         db.add(row)
         db.flush()
         return {"id": row.id, "session_id": row.session_id, "event_type": row.event_type, "severity": row.severity, "detail": row.detail, "created_at": aware_utc(row.created_at).isoformat()}
