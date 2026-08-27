@@ -2,13 +2,13 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: nivra
-      POSTGRES_USER: nivra
-      POSTGRES_PASSWORD: nivra
+      POSTGRES_DB: vajranakh
+      POSTGRES_USER: vajranakh
+      POSTGRES_PASSWORD: vajranakh
     volumes:
-      - nivra_postgres:/var/lib/postgresql/data
+      - vajranakh_postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nivra -d nivra"]
+      test: ["CMD-SHELL", "pg_isready -U vajranakh -d vajranakh"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -16,7 +16,7 @@ services:
   app:
     build: .
     environment:
-      DATABASE_URL: postgresql+psycopg://nivra:nivra@db:5432/nivra
+      DATABASE_URL: postgresql+psycopg://vajranakh:vajranakh@db:5432/vajranakh
       MAX_ENROLLMENT_UPLOAD_BYTES: 10485760
     ports:
       - "8000:8000"
@@ -25,4 +25,4 @@ services:
         condition: service_healthy
 
 volumes:
-  nivra_postgres:
+  vajranakh_postgres:
