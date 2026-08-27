@@ -4,6 +4,7 @@ services:
     runtime: docker
     plan: starter
     healthCheckPath: /api/health
+    autoDeployTrigger: off
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -17,11 +18,9 @@ services:
         value: "1"
       - key: BIND_SESSION_IP
         value: "0"
+      - key: REGISTRATION_MODE
+        value: "public"
       - key: PUBLIC_ORIGIN
-        sync: false
-      - key: AUTH_ALLOWED_EMAILS
-        sync: false
-      - key: AUTH_ALLOWED_DOMAINS
         sync: false
       - key: ALLOWED_HOSTS
         sync: false
