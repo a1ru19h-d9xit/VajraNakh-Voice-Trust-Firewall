@@ -1,0 +1,20 @@
+{
+  "name": "VAJRANAKH Voice Trust Firewall",
+  "short_name": "VAJRANAKH",
+  "description": "Zero-Trust Voice Security for synthetic-speech risk, speaker identity and high-risk action verification.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#06090d",
+  "theme_color": "#071014",
+  "orientation": "any",
+  "categories": ["security", "business", "productivity"],
+  "icons": [
+    {
+      "src": "/static/vajranakh-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
