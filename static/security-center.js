@@ -1,6 +1,7 @@
 (() => {
   const el = (id) => document.getElementById(id);
   if (!el('securityCenter')) return;
+  let lastCallSessionId = '';
 
   const csrf = () => decodeURIComponent(document.cookie.split('; ').find((v) => v.startsWith('vajranakh_csrf='))?.split('=')[1] || '');
   const headers = (json = false) => ({ ...(json ? { 'Content-Type': 'application/json' } : {}), 'X-CSRF-Token': csrf() });
@@ -22,6 +23,17 @@
     return wrap;
   }
   function reveal(target, label, secret) { target.hidden = false; target.replaceChildren(textNode('strong', label), textNode('code', secret), textNode('span', 'Shown once. Store it securely; VAJRANAKH does not retain the plaintext value.')); }
+
+  function trackCallSessions() {
+    const node = el('sessionId');
+    if (!node) return;
+    const remember = () => {
+      const value = (node.textContent || '').trim();
+      if (value.startsWith('vj_')) lastCallSessionId = value;
+    };
+    remember();
+    new MutationObserver(remember).observe(node, { childList: true, characterData: true, subtree: true });
+  }
 
   async function loadPolicy() {
     const { policy: p } = await request('/api/policy');
@@ -94,8 +106,9 @@
     const actions = document.createElement('div'); actions.className = 'feedback-actions'; actions.append(outcome, rating); const submit = document.createElement('button'); submit.type='button'; submit.className='secondary'; submit.textContent='Save feedback'; actions.append(submit);
     wrap.append(title, copy, actions, comment); timelinePanel.append(wrap);
     submit.addEventListener('click', async () => {
-      const sessionId = (el('sessionId')?.textContent || '').trim();
-      if (!sessionId || sessionId === 'No active session') { alert('Start a call analysis session first. Feedback is linked to a real account-owned session.'); return; }
+      const current = (el('sessionId')?.textContent || '').trim();
+      const sessionId = current.startsWith('vj_') ? current : lastCallSessionId;
+      if (!sessionId) { alert('Complete at least one call analysis session first. Feedback is linked to a real account-owned session.'); return; }
       submit.disabled = true;
       try { await request('/api/feedback', { method:'POST', headers: headers(true), body: JSON.stringify({ session_id: sessionId, outcome: outcome.value, rating: rating.value ? Number(rating.value) : null, comment: comment.value.trim() }) }); submit.textContent='Saved'; comment.value=''; setTimeout(()=>{submit.textContent='Save feedback'},1200); }
       catch(error){ alert(error.message); } finally { submit.disabled=false; }
@@ -110,6 +123,7 @@
   el('exportBtn').addEventListener('click', async () => { try { const data = await request('/api/account/export'); const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `vajranakh-account-export-${new Date().toISOString().slice(0, 10)}.json`; document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url); } catch (error) { alert(error.message); } });
   el('deleteAccountBtn').addEventListener('click', async () => { const phrase = prompt('This permanently deletes your VAJRANAKH account, profiles, sessions and incidents. Type DELETE VAJRANAKH to continue.'); if (phrase !== 'DELETE VAJRANAKH' || !confirm('Final confirmation: permanently delete this account?')) return; try { await request('/api/account', { method: 'DELETE', headers: headers(true), body: JSON.stringify({ confirmation: phrase }) }); location.href = '/'; } catch (error) { alert(error.message); } });
 
+  trackCallSessions();
   injectFeedback();
   Promise.all([loadPolicy(), loadSecurity(), loadApiKeys(), loadIntegrations(), loadAccountMetadata()]).catch((error) => { el('securityHealth').textContent = 'Needs attention'; console.error('VAJRANAKH security center:', error); });
 })();
