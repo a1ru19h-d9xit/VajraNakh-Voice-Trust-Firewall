@@ -58,7 +58,10 @@ def main() -> int:
 
         page.goto(BASE + "/", wait_until="networkidle")
         assert "VAJRANAKH" in page.title()
-        page.get_by_role("heading", name=re.compile("Trust the identity", re.I)).wait_for()
+        hero = page.locator("h1").first
+        hero.wait_for()
+        assert "Trust the identity" in hero.inner_text()
+        assert "Defeat the imitation" in hero.inner_text()
         page.get_by_role("link", name=re.compile("Create|Get started", re.I)).first.wait_for()
         assert_no_horizontal_overflow(page)
 
@@ -75,19 +78,19 @@ def main() -> int:
         page.wait_for_url(re.compile(r"/app$"), timeout=10000)
 
         page.set_viewport_size({"width": 1280, "height": 900})
-        page.get_by_role("heading", name="Trust Console").wait_for()
-        page.get_by_role("heading", name="Security Center").wait_for()
-        page.get_by_role("heading", name="Integrations").wait_for()
-        page.get_by_role("button", name="Start live analysis").wait_for()
+        page.get_by_role("heading", name="Trust Console", exact=True).wait_for()
+        page.get_by_role("heading", name="Security Center", exact=True).wait_for()
+        page.get_by_role("heading", name="Integrations", exact=True).wait_for()
+        page.get_by_role("button", name="Start live analysis", exact=True).wait_for()
         assert_no_horizontal_overflow(page)
 
         page.get_by_label("Profile name").fill("Browser CI profile")
-        page.get_by_role("button", name="Create profile").click()
+        page.get_by_role("button", name="Create profile", exact=True).click()
         page.get_by_text("Browser CI profile", exact=True).wait_for(timeout=5000)
 
-        page.get_by_role("link", name="Security Center").click()
-        page.get_by_role("button", name="Save policy").wait_for()
-        page.get_by_role("button", name="Export my data").wait_for()
+        page.get_by_role("link", name="Security Center", exact=True).click()
+        page.get_by_role("button", name="Save policy", exact=True).wait_for()
+        page.get_by_role("button", name="Export my data", exact=True).wait_for()
 
         assert not page_errors, f"browser page errors: {page_errors}"
         context.close()
