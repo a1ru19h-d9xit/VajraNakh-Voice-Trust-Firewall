@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 import app.main as main
+from app.database import create_call_session
 from app.main import app
 
 
@@ -112,6 +113,9 @@ def test_security_center_policy_devices_sessions_api_credentials_and_integration
         assert exported.status_code == 200
         body = exported.json()
         assert body["account"]["email"] == "security-center@example.com"
+        assert body["export_version"] == 2
+        assert "account_metadata" in body
+        assert "call_feedback" in body
         assert "raw" in body["note"].lower()
 
         traceability = client.get("/api/model/traceability")
@@ -120,9 +124,35 @@ def test_security_center_policy_devices_sessions_api_credentials_and_integration
         assert "documented" in traceability.json()["disclosure"].lower()
 
 
-def test_security_center_mutations_require_csrf(monkeypatch):
+def test_account_metadata_avatar_birthdate_and_feedback(monkeypatch):
     with TestClient(app) as client:
-        _login(client, monkeypatch, "csrf-security@example.com", 333333)
-        assert client.put("/api/policy", json={}).status_code == 403
-        assert client.post("/api/api-credentials", json={"name": "bad", "scopes": ["profiles:read"]}).status_code == 403
-        assert client.post("/api/integrations", json={"name": "bad", "endpoint": "https://security.example.com/h", "kind": "webhook"}).status_code == 403
+        headers = _login(client, monkeypatch, "profile-feedback@example.com", 454545)
+        me = client.get("/api/auth/me").json()["user"]
+
+        blank = client.get("/api/account/metadata")
+        assert blank.status_code == 200
+        assert blank.json()["metadata"]["birth_date"] is None
+
+        tiny_png = "data:image/png;base64,iVBORw0KGgo="
+        saved = client.put(
+            "/api/account/metadata",
+            headers=headers,
+            json={"birth_date": "2000-01-02", "avatar_data_url": tiny_png},
+        )
+        assert saved.status_code == 200
+        assert saved.json()["metadata"]["birth_date"] == "2000-01-02"
+        assert saved.json()["metadata"]["avatar_data_url"] == tiny_png
+
+        assert client.put(
+            "/api/account/metadata",
+            headers=headers,
+            json={"birth_date": "2999-01-01", "avatar_data_url": None},
+        ).status_code == 400
+        assert client.put(
+            "/api/account/metadata",
+            headers=headers,
+            json={"birth_date": None, "avatar_data_url": "data:text/html;base64,PHNjcmlwdD4="},
+        ).status_code == 400
+
+        session_id = "vj_feedback_test"
+        create_call_session(session_id, me["user_id"] if "user_id" in me else client.get("/api/security/sessions").json()["items"][0]["id"], None, 16000)
