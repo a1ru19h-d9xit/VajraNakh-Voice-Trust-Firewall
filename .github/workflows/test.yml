@@ -59,14 +59,14 @@ jobs:
       - name: Verify schema revision
         env:
           DATABASE_URL: sqlite:////tmp/vajranakh-migration.db
-        run: alembic current | grep 0002_security_center
+        run: alembic current | grep 0003_account_feedback
       - name: Downgrade and upgrade again
         env:
           DATABASE_URL: sqlite:////tmp/vajranakh-migration.db
         run: |
           alembic downgrade base
           alembic upgrade head
-          alembic current | grep 0002_security_center
+          alembic current | grep 0003_account_feedback
 
   security-scan:
     name: Dependency and Python security scan
@@ -116,7 +116,7 @@ jobs:
         run: |
           docker compose exec -T db psql -U vajranakh -d vajranakh -c "SELECT version_num FROM alembic_version;"
           docker compose exec -T db psql -U vajranakh -d vajranakh -c "SELECT COUNT(*) AS users_after_smoke FROM users;"
-          docker compose exec -T db psql -U vajranakh -d vajranakh -c "SELECT to_regclass('public.api_credentials'), to_regclass('public.user_policies'), to_regclass('public.integration_endpoints'), to_regclass('public.trusted_devices');"
+          docker compose exec -T db psql -U vajranakh -d vajranakh -c "SELECT to_regclass('public.api_credentials'), to_regclass('public.user_policies'), to_regclass('public.integration_endpoints'), to_regclass('public.trusted_devices'), to_regclass('public.account_metadata'), to_regclass('public.call_feedback');"
       - name: Print service logs on failure
         if: failure()
         run: docker compose logs --no-color app db mailpit
