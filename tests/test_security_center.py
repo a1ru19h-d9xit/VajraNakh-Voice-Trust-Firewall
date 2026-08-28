@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 import app.main as main
-from app.database import create_call_session
+from app.database import create_call_session, get_or_create_user
 from app.main import app
 
 
@@ -125,9 +125,10 @@ def test_security_center_policy_devices_sessions_api_credentials_and_integration
 
 
 def test_account_metadata_avatar_birthdate_and_feedback(monkeypatch):
+    email = "profile-feedback@example.com"
     with TestClient(app) as client:
-        headers = _login(client, monkeypatch, "profile-feedback@example.com", 454545)
-        me = client.get("/api/auth/me").json()["user"]
+        headers = _login(client, monkeypatch, email, 454545)
+        user_id = get_or_create_user(email)["id"]
 
         blank = client.get("/api/account/metadata")
         assert blank.status_code == 200
@@ -155,4 +156,38 @@ def test_account_metadata_avatar_birthdate_and_feedback(monkeypatch):
         ).status_code == 400
 
         session_id = "vj_feedback_test"
-        create_call_session(session_id, me["user_id"] if "user_id" in me else client.get("/api/security/sessions").json()["items"][0]["id"], None, 16000)
+        create_call_session(session_id, user_id, None, 16000)
+        feedback = client.post(
+            "/api/feedback",
+            headers=headers,
+            json={"session_id": session_id, "outcome": "legitimate", "rating": 4, "comment": "Expected caller"},
+        )
+        assert feedback.status_code == 200
+        assert feedback.json()["feedback"]["outcome"] == "legitimate"
+        listed = client.get("/api/feedback")
+        assert listed.status_code == 200
+        assert any(item["session_id"] == session_id and item["rating"] == 4 for item in listed.json()["items"])
+
+        other_user = get_or_create_user("other-feedback-owner@example.com")
+        other_session = "vj_other_feedback"
+        create_call_session(other_session, other_user["id"], None, 16000)
+        forbidden = client.post(
+            "/api/feedback",
+            headers=headers,
+            json={"session_id": other_session, "outcome": "uncertain", "rating": None, "comment": "Should not cross accounts"},
+        )
+        assert forbidden.status_code == 404
+
+        exported = client.get("/api/account/export").json()
+        assert exported["account_metadata"]["birth_date"] == "2000-01-02"
+        assert any(item["session_id"] == session_id for item in exported["call_feedback"])
+
+
+def test_security_center_mutations_require_csrf(monkeypatch):
+    with TestClient(app) as client:
+        _login(client, monkeypatch, "csrf-security@example.com", 333333)
+        assert client.put("/api/policy", json={}).status_code == 403
+        assert client.post("/api/api-credentials", json={"name": "bad", "scopes": ["profiles:read"]}).status_code == 403
+        assert client.post("/api/integrations", json={"name": "bad", "endpoint": "https://security.example.com/h", "kind": "webhook"}).status_code == 403
+        assert client.put("/api/account/metadata", json={"birth_date": None, "avatar_data_url": None}).status_code == 403
+        assert client.post("/api/feedback", json={"session_id": "vj_nope", "outcome": "uncertain", "comment": ""}).status_code == 403
