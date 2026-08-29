@@ -1,62 +1,78 @@
-# VAJRANAKH — Local Beta
+# VAJRANAKH 2.0 — Voice Trust Firewall
 
-A cleaned, local-first beta of the Voice Trust Firewall. This branch intentionally removes deployment-specific infrastructure and keeps only what is needed to run and test the product on a developer machine.
+VAJRANAKH is a local-first anti-spoofing application for detecting likely AI-cloned / synthetic speech. It ships with an automated installer for a real pretrained **AASIST** ONNX detector and a responsive animated web console.
 
-## What works locally
-- Premium animated landing, login and dashboard UI with Aurora / Obsidian / Frost skins.
-- Local email/password registration and login (Argon2 password hashing).
-- Forgot-password flow. With the default `DEV_SHOW_RESET_LINK=1`, a local reset link is shown if SMTP is not configured.
-- Optional Google, Microsoft and Apple OAuth/OIDC. Provider buttons automatically enable when the required `.env` credentials exist.
-- SQLite account/session database with HttpOnly cookie sessions and CSRF protection for writes.
-- Voice-profile metadata CRUD.
-- Configurable context-risk rules and analysis history.
-- Audit log.
-- Audio quality inspection: duration, sample rate, RMS, peak, clipping and silence. Raw audio is not stored.
-- LAN sharing by binding to `0.0.0.0:8000`.
-- ASVspoof-style EER/minDCF/actDCF evaluation utility for detector score files.
+## What is new
 
-## Important truth constraint
-There is **no validated production anti-spoof model bundled**. The UI and API therefore show anti-spoof accuracy as `N/A` and audio mode as quality inspection only. Attach and benchmark a validated detector before making efficacy claims.
+- Rebuilt FastAPI backend and SQLite persistence from zero
+- Pretrained AASIST anti-spoof inference through ONNX Runtime
+- Live microphone WebSocket analysis in rolling ~4-second windows
+- WAV / FLAC / OGG file analysis
+- Signal-quality warnings alongside model output
+- Local accounts, Argon2 password hashing, CSRF protection, secure token handling
+- Analysis history and audit log
+- One-time local API tokens for app integrations
+- Premium animated responsive UI with Home, Features, Integrations, About, Login/Sign-up, and Console
+- Windows, macOS, Linux, and Docker startup paths
+- No raw-audio retention in the application database
 
-## Quick start (macOS)
-Double-click `RUN_VAJRANAKH.command`, or run:
+## Fastest local setup
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-python run_local.py
-```
+Requires Python 3.11+.
 
-Local: `http://127.0.0.1:8000`
+### Windows
 
-The launcher also prints a LAN URL such as `http://192.168.x.x:8000`. Devices must be on the same network and your firewall must allow Python/port 8000.
+Double-click `START_WINDOWS.bat`.
 
-## Optional social login
-Add provider credentials to `.env`.
+### macOS
 
-- Google callback: `http://127.0.0.1:8000/auth/google/callback`
-- Microsoft callback: `http://127.0.0.1:8000/auth/microsoft/callback`
-- Apple callback: `http://127.0.0.1:8000/auth/apple/callback`
-
-Provider consoles must allow the exact callback URI. Social auth cannot be fully tested without your own provider credentials.
-
-## Forgot password
-Local beta works without email delivery: request a reset and the UI displays a development reset link when `DEV_SHOW_RESET_LINK=1`. For email delivery, configure SMTP in `.env` and set `DEV_SHOW_RESET_LINK=0`.
-
-## Beta evaluation
-See `docs/BETA_TEST_PLAN.md`.
-
-Evaluate a detector score CSV (`label,score`, higher = more bona fide):
+Double-click `RUN_VAJRANAKH.command` or run:
 
 ```bash
-python scripts/evaluate_scores.py scores.csv
+./RUN_VAJRANAKH.command
 ```
 
-## Tests
+### Linux
 
 ```bash
-pip install -r requirements-dev.txt
-pytest -q
+./START_LINUX.sh
 ```
+
+The first run creates `.venv`, installs pinned dependencies, downloads the verified AASIST ONNX checkpoint, verifies its SHA-256, then opens the backend at `http://127.0.0.1:8000`.
+
+Manual setup:
+
+```bash
+python3 setup_local.py
+.venv/bin/python run_local.py
+```
+
+Windows manual launch uses `.venv\\Scripts\\python.exe run_local.py`.
+
+## Docker
+
+```bash
+docker compose up --build
+```
+
+The model and database use persistent named volumes.
+
+## Detector semantics
+
+The default model outputs bona-fide vs spoof logits. VAJRANAKH converts the two logits with softmax for a user-facing **confidence-like score**, but deliberately does **not** call it a calibrated probability. `LIKELY_REAL`, `UNCERTAIN`, and `LIKELY_CLONED` are evidence labels, not identity guarantees.
+
+See `docs/MODEL.md`, `docs/PRIVACY.md`, and `docs/INTEGRATIONS.md`.
+
+## Local tests
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest
+python -m compileall -q app scripts tests
+```
+
+Tests mock neural inference and do not need to download the model.
+
+## Creator
+
+Created by **Aarush Vishal Dixit** as a defensive voice-trust project focused on making anti-spoofing approachable without hiding the limits of current deepfake detection.

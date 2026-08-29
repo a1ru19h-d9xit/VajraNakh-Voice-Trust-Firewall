@@ -1,0 +1,11 @@
+services:
+  vajranakh:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - vajranakh-data:/data
+      - vajranakh-models:/models
+volumes:
+  vajranakh-data:
+  vajranakh-models:
