@@ -1,18 +1,30 @@
-name: Local beta tests
+name: VAJRANAKH CI
 
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
+    name: Ubuntu / Python 3.12
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: pip install -r requirements-dev.txt
-      - run: pytest -q
-      - run: python -m py_compile app/*.py run_local.py scripts/evaluate_scores.py
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Compile Python source
+        run: python -m compileall -q app tests scripts
+      - name: Run test suite
+        env:
+          COOKIE_SECURE: "0"
+          AUTH_PEPPER: "ci-only-auth-pepper-not-for-production-123456789"
+          REGISTRATION_MODE: "public"
+        run: python -m pytest -q
