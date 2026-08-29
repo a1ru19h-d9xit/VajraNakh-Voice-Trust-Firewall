@@ -1,36 +1,38 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import secrets
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
-PH = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
-
-
-def hash_token(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+_PASSWORD_HASHER = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
 
 
-def new_token(nbytes: int = 32) -> str:
-    return secrets.token_urlsafe(nbytes)
+def hash_password(password: str) -> str:
+    return _PASSWORD_HASHER.hash(password)
 
 
-def validate_password(value: str) -> None:
-    if len(value) < 12:
-        raise ValueError("Password must be at least 12 characters")
-    if not re.search(r"[A-Za-z]", value) or not re.search(r"\d", value):
-        raise ValueError("Password must include letters and numbers")
-
-
-def hash_password(value: str) -> str:
-    validate_password(value)
-    return PH.hash(value)
-
-
-def verify_password(encoded: str, value: str) -> bool:
-    try:
-        return PH.verify(encoded, value)
-    except VerifyMismatchError:
+def verify_password(password_hash: str | None, password: str) -> bool:
+    if not password_hash:
         return False
+    try:
+        return _PASSWORD_HASHER.verify(password_hash, password)
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+
+
+def password_needs_rehash(password_hash: str | None) -> bool:
+    if not password_hash:
+        return False
+    try:
+        return _PASSWORD_HASHER.check_needs_rehash(password_hash)
+    except InvalidHashError:
+        return True
+
+
+def new_token(bytes_count: int = 32) -> str:
+    return secrets.token_urlsafe(bytes_count)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
